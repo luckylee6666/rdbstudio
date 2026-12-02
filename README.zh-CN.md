@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src-tauri/icons/icon.png" width="160" height="160" alt="rdbstudio" />
+  <img src="src-tauri/icons/icon.svg" width="160" height="160" alt="rdbstudio 水獭抱玉石标识" />
 </p>
 
 <h1 align="center">rdbstudio</h1>
@@ -17,7 +17,7 @@
 
 <p align="center"><strong>现代化跨平台数据库 GUI</strong> — 面向 SQLite、PostgreSQL、MySQL、Redis、Apache IoTDB 和 MongoDB 的数据库工作台，基于 Tauri 2 + React + sqlx。</p>
 
-> 当前发布版为 **v0.3.0**。下列功能包含开发分支的更新。macOS（Apple Silicon）和 Windows x64 安装包见 [Releases](https://github.com/luckylee6666/rdbstudio/releases)。
+> **v0.4.0** 新增 MongoDB 文档编辑、Apache IoTDB 只读查询和 UNION 可视化编辑。macOS（Apple Silicon）和 Windows x64 安装包见 [Releases](https://github.com/luckylee6666/rdbstudio/releases)。
 
 ## 功能
 
@@ -107,7 +107,7 @@ pnpm tauri build   # 正式包在 src-tauri/target/release/bundle/
 
 完整列表见应用内 **设置 → 快捷键**。
 
-## 开发版新增（Unreleased）
+## 更多工作台功能
 
 查询标签页独立会话与事务控制、多结果页签及固定对照、索引/外键编辑、对象与用户权限管理、基础结构/数据同步与跨库传输、全库搜索、Excel/JSON/XML 导入、表单与二进制编辑、Redis 分页/Pub/Sub/Streams/Cluster 状态、备份恢复进度，以及应用内更新客户端。
 

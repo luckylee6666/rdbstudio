@@ -5,6 +5,8 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-02
+
 ### Changed
 - 更新应用标识，桌面图标、标题栏和网页图标统一采用抱玉石的水獭侧影。
 

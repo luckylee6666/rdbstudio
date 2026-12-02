@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src-tauri/icons/icon.png" width="160" height="160" alt="rdbstudio" />
+  <img src="src-tauri/icons/icon.svg" width="160" height="160" alt="rdbstudio otter holding a jade stone" />
 </p>
 
 <h1 align="center">rdbstudio</h1>
@@ -17,7 +17,7 @@
 
 <p align="center"><strong>Modern cross-platform database GUI</strong> — A Navicat-style SQL workbench for SQLite, PostgreSQL, MySQL, Redis, Apache IoTDB, and MongoDB, built with Tauri 2 + React + sqlx.</p>
 
-> Latest release: **v0.3.0**. The feature list also covers changes on the development branch. macOS (Apple Silicon) and Windows x64 installers on the [Releases](https://github.com/luckylee6666/rdbstudio/releases) page.
+> **v0.4.0** adds MongoDB document editing, read-only Apache IoTDB queries, and visual UNION editing. macOS (Apple Silicon) and Windows x64 installers on the [Releases](https://github.com/luckylee6666/rdbstudio/releases) page.
 
 ## Features
 
