@@ -73,7 +73,7 @@ pub async fn import_csv(
 }
 
 #[tauri::command]
-pub fn preview_csv(
+pub async fn preview_csv(
     path: String,
     delimiter: Option<String>,
     has_header: bool,
@@ -83,7 +83,10 @@ pub fn preview_csv(
         .as_deref()
         .and_then(|s| s.chars().next())
         .unwrap_or(',');
-    io::preview_csv(&path, delim, has_header, limit.unwrap_or(5))
+    let limit = limit.unwrap_or(5);
+    tauri::async_runtime::spawn_blocking(move || io::preview_csv(&path, delim, has_header, limit))
+        .await
+        .map_err(|error| AppError::msg(format!("CSV preview task failed: {error}")))?
 }
 
 /// Write arbitrary text to a path the user picked via the dialog plugin.

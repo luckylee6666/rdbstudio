@@ -1,7 +1,7 @@
 import type { BuilderDraft } from "@/lib/queryBuilder";
 import type { ParameterDefault } from "@/lib/queryParameters";
 
-export type DriverKind = "sqlite" | "postgres" | "mysql" | "redis";
+export type DriverKind = "sqlite" | "postgres" | "mysql" | "redis" | "iotdb";
 
 export interface ConnectionConfig {
   id: string;
@@ -199,6 +199,8 @@ export interface ColumnEdit {
 
 export interface DesignerChange {
   columns: ColumnEdit[];
+  /** Names present when the designer was opened; protects concurrent additions. */
+  original_columns?: string[];
 }
 
 export interface AlterPlan {
@@ -350,7 +352,8 @@ export type TabKind =
   | "search"
   | "objects"
   | "redis-tools"
-  | "monitor";
+  | "monitor"
+  | "iotdb";
 
 export interface WorkspaceTab {
   id: string;

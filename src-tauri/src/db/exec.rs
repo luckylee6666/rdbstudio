@@ -634,13 +634,16 @@ pub async fn execute(pool: &DbPool, sql: &str) -> AppResult<QueryResult> {
     if let DbPool::Redis(h) = pool {
         return redis_ops::execute(h, sql).await;
     }
+    if matches!(pool, DbPool::Iotdb(_)) {
+        return Err(AppError::msg("use the IoTDB query command"));
+    }
     let start = Instant::now();
     if returns_rows(sql) {
         match pool {
             DbPool::Sqlite(p) => sqlite_select(p, sql, start).await,
             DbPool::Postgres(p) => pg_select(p, sql, start).await,
             DbPool::Mysql(p) => mysql_select(p, sql, start).await,
-            DbPool::Redis(_) => unreachable!("handled above"),
+            DbPool::Redis(_) | DbPool::Iotdb(_) => unreachable!("handled above"),
         }
     } else {
         let rows_affected = match pool {
@@ -648,7 +651,7 @@ pub async fn execute(pool: &DbPool, sql: &str) -> AppResult<QueryResult> {
             DbPool::Postgres(p) => sqlx::query(sql).execute(p).await?.rows_affected(),
             // Text protocol, for the reasons documented on `mysql_select`.
             DbPool::Mysql(p) => sqlx::raw_sql(sql).execute(p).await?.rows_affected(),
-            DbPool::Redis(_) => unreachable!("handled above"),
+            DbPool::Redis(_) | DbPool::Iotdb(_) => unreachable!("handled above"),
         };
         Ok(QueryResult {
             columns: vec![],
@@ -680,9 +683,12 @@ pub async fn execute_readonly(pool: &DbPool, sql: &str) -> AppResult<QueryResult
     if let DbPool::Redis(h) = pool {
         return redis_ops::execute(h, sql).await;
     }
+    if matches!(pool, DbPool::Iotdb(_)) {
+        return Err(AppError::msg("use the IoTDB query command"));
+    }
     let start = Instant::now();
     match pool {
-        DbPool::Redis(_) => unreachable!("handled above"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) => unreachable!("handled above"),
         DbPool::Sqlite(pool) => {
             let mut conn = GuardedConnection::new(pool.acquire().await?);
             sqlx::query("PRAGMA query_only = ON")
@@ -799,9 +805,9 @@ pub async fn execute_mcp_readonly(
 
     let start = Instant::now();
     let (columns, rows, truncated) = match pool {
-        DbPool::Redis(_) => {
+        DbPool::Redis(_) | DbPool::Iotdb(_) => {
             return Err(AppError::msg(
-                "SQL read-only execution is not available for Redis",
+                "This operation requires a relational connection",
             ))
         }
         DbPool::Sqlite(pool) => {
@@ -1001,8 +1007,8 @@ pub async fn execute_script(
     }
     let start = Instant::now();
     match pool {
-        DbPool::Redis(_) => Err(AppError::msg(
-            "multi-statement scripts are not supported for Redis",
+        DbPool::Redis(_) | DbPool::Iotdb(_) => Err(AppError::msg(
+            "Multi-statement scripts require a relational connection",
         )),
         DbPool::Sqlite(p) => sqlite_script(p, stmts, start, atomic).await,
         DbPool::Postgres(p) => pg_script(p, stmts, start, atomic).await,
@@ -1629,7 +1635,7 @@ fn json_u64(v: u64) -> Json {
     }
 }
 
-fn json_i64(v: i64) -> Json {
+pub(crate) fn json_i64(v: i64) -> Json {
     let max = JS_MAX_SAFE_INTEGER as i64;
     if (-max..=max).contains(&v) {
         Json::from(v)
@@ -1753,10 +1759,26 @@ pub(crate) async fn execute_readonly_text_bind(pool: &DbPool, sql: &str, value: 
         }};
     }
     match pool {
-        DbPool::Sqlite(p) => read!(p, "PRAGMA query_only = ON", "PRAGMA query_only = OFF", decode_sqlite, |_, _| std::future::ready(Ok::<_, AppError>(()))),
-        DbPool::Postgres(p) => read!(p, "BEGIN READ ONLY", "ROLLBACK", decode_postgres, |_, _| std::future::ready(Ok::<_, AppError>(()))),
-        DbPool::Mysql(p) => read!(p, "START TRANSACTION READ ONLY", "ROLLBACK", decode_mysql, check_mysql_readonly),
-        DbPool::Redis(_) => Err(AppError::msg("relational search is not supported for Redis")),
+        DbPool::Sqlite(p) => read!(
+            p,
+            "PRAGMA query_only = ON",
+            "PRAGMA query_only = OFF",
+            decode_sqlite,
+            |_, _| std::future::ready(Ok::<_, AppError>(()))
+        ),
+        DbPool::Postgres(p) => read!(p, "BEGIN READ ONLY", "ROLLBACK", decode_postgres, |_, _| {
+            std::future::ready(Ok::<_, AppError>(()))
+        }),
+        DbPool::Mysql(p) => read!(
+            p,
+            "START TRANSACTION READ ONLY",
+            "ROLLBACK",
+            decode_mysql,
+            check_mysql_readonly
+        ),
+        DbPool::Redis(_) | DbPool::Iotdb(_) => Err(AppError::msg(
+            "Search requires a relational connection",
+        )),
     }
 }
 

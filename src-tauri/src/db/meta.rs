@@ -53,6 +53,7 @@ pub async fn server_version(pool: &DbPool) -> AppResult<String> {
             row.try_get::<String, _>("v")?
         }
         DbPool::Redis(h) => redis_ops::server_version(h).await?,
+        DbPool::Iotdb(h) => h.version().await?,
     };
     Ok(v)
 }
@@ -61,6 +62,7 @@ pub async fn list_databases(pool: &DbPool) -> AppResult<Vec<String>> {
     match pool {
         DbPool::Sqlite(_) => Ok(vec!["main".into()]),
         DbPool::Redis(h) => redis_ops::list_databases(h).await,
+        DbPool::Iotdb(h) => h.list_databases().await,
         DbPool::Postgres(p) => {
             // A PG pool is bound to one database; expose schemas as the
             // browsable containers instead of unreachable sibling databases.
@@ -101,6 +103,7 @@ pub async fn list_schemas(pool: &DbPool, _database: Option<&str>) -> AppResult<V
             Ok(rows.iter().filter_map(|r| r.try_get::<String, _>(0).ok()).collect())
         }
         DbPool::Mysql(_) => Ok(vec![]),
+        DbPool::Iotdb(_) => Ok(vec![]),
     }
 }
 
@@ -182,6 +185,7 @@ pub async fn list_tables(
                 })
                 .collect())
         }
+        DbPool::Iotdb(_) => crate::db::relational_only("Table metadata"),
     }
 }
 
@@ -274,6 +278,7 @@ pub async fn list_columns(
                 })
                 .collect())
         }
+        DbPool::Iotdb(_) => crate::db::relational_only("Column metadata"),
     }
 }
 
@@ -323,6 +328,7 @@ pub async fn star_width(
             count
         }
         DbPool::Redis(_) => return Ok(None),
+        DbPool::Iotdb(_) => return Ok(None),
     };
     Ok((width > 0).then_some(width))
 }

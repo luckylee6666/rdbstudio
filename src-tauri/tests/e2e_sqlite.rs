@@ -410,7 +410,7 @@ async fn alter_ddl_adds_column_and_applies_cleanly() {
         is_primary_key: false,
     });
 
-    let plan = alter::generate_alter(&pool, None, "users", &DesignerChange { columns: edits })
+    let plan = alter::generate_alter(&pool, None, "users", &DesignerChange { columns: edits, original_columns: None })
         .await
         .expect("plan alter");
     assert!(

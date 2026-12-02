@@ -104,8 +104,8 @@ export function DataGrid({
     ];
   };
 
-  // keep widths in sync if columns change length
-  useMemo(() => {
+  // Preserve resized widths when the next result changes the column count.
+  useEffect(() => {
     setWidths((prev) => {
       if (prev.length === columns.length) return prev;
       return columns.map((_, i) => prev[i] ?? DEFAULT_COL_WIDTH);
@@ -345,6 +345,21 @@ function CellViewer({
   const t = useT();
   const [copied, setCopied] = useState(false);
   const [pretty, setPretty] = useState(true);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
+      // This lightweight value viewer is not a full Modal, but it still owns
+      // the interaction while open. Do not let the app-level close-tab chord
+      // discard the tab behind it.
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "w") {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [onClose]);
 
   const raw =
     value === null || value === undefined

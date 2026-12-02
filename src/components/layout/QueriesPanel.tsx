@@ -63,7 +63,7 @@ export function QueriesPanel() {
       </div>
 
       <div className="px-2 pb-2">
-        <button className="flex w-full items-center gap-2 rounded-md border border-border/70 bg-surface px-2 py-2 text-left text-xs hover:bg-accent" onClick={() => openTab({ id: `builder:${crypto.randomUUID()}`, kind: "query-builder", title: "Query builder", connectionId: connected.find(c => c.driver !== "redis")?.id })}>
+        <button className="flex w-full items-center gap-2 rounded-md border border-border/70 bg-surface px-2 py-2 text-left text-xs hover:bg-accent" onClick={() => openTab({ id: `builder:${crypto.randomUUID()}`, kind: "query-builder", title: "Query builder", connectionId: connected.find(c => c.driver !== "redis" && c.driver !== "iotdb")?.id })}>
           <Workflow className="h-4 w-4 shrink-0 text-brand" />{t("builder.title")}
         </button>
       </div>

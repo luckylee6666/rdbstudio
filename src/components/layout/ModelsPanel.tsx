@@ -19,7 +19,7 @@ export function ModelsPanel() {
 
   const erTabs = tabs.filter((x) => x.kind === "er");
   const connected = connections.filter(
-    (c) => (status[c.id] ?? "disconnected") === "connected"
+    (c) => (status[c.id] ?? "disconnected") === "connected" && c.driver !== "iotdb"
   );
 
   useEffect(() => {

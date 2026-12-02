@@ -22,6 +22,7 @@ const DRIVERS: { value: DriverKind; label: string }[] = [
   { value: "postgres", label: "PostgreSQL" },
   { value: "mysql", label: "MySQL" },
   { value: "redis", label: "Redis" },
+  { value: "iotdb", label: "Apache IoTDB" },
 ];
 
 const EMPTY: ConnectionConfig = {
@@ -118,14 +119,22 @@ export function ConnectionDialog({
           ? 3306
           : d === "redis"
           ? 6379
+          : d === "iotdb"
+          ? 6667
           : c.port,
       // For Redis, the `database` field is the numeric DB index (default 0).
       database:
-        d === "redis"
+        d === "iotdb"
+          ? ""
+          : d === "redis"
           ? c.database && /^\d+$/.test(c.database)
             ? c.database
             : "0"
           : c.database,
+      // Native IoTDB RPC has no TLS configuration in this client. Clear an
+      // inherited connection setting instead of saving a hidden invalid value.
+      ssl_mode: d === "iotdb" ? null : c.ssl_mode,
+      read_only: d === "iotdb" ? true : c.read_only,
     }));
   };
 
@@ -202,7 +211,10 @@ export function ConnectionDialog({
     invalidateTest();
     setSaving(true);
     try {
-      await save(cfg);
+      // An existing connection may predate the IoTDB driver and carry fields
+      // hidden by this form. Never preserve a TLS/database value that native
+      // RPC cannot use.
+      await save(cfg.driver === "iotdb" ? { ...cfg, database: null, ssl_mode: null, read_only: true } : cfg);
       onClose();
     } catch (e) {
       setResult({ ok: false, msg: String(e) });
@@ -213,6 +225,7 @@ export function ConnectionDialog({
 
   const isSqlite = cfg.driver === "sqlite";
   const isRedis = cfg.driver === "redis";
+  const isIotdb = cfg.driver === "iotdb";
 
   return (
     <Modal
@@ -334,7 +347,7 @@ export function ConnectionDialog({
                 <Label>
                   {isRedis
                     ? t("conn.dialog.redis.db_index")
-                    : t("conn.dialog.database")}
+                    : isIotdb ? t("iotdb.connection.database") : t("conn.dialog.database")}
                 </Label>
                 {isRedis ? (
                   <Input
@@ -345,6 +358,8 @@ export function ConnectionDialog({
                     onChange={(e) => update("database", e.target.value)}
                     placeholder="0"
                   />
+                ) : isIotdb ? (
+                  <Input value="" disabled placeholder={t("iotdb.connection.database_hint")} />
                 ) : (
                   <Input
                     value={cfg.database ?? ""}
@@ -385,7 +400,7 @@ export function ConnectionDialog({
           </>
         )}
 
-        {!isSqlite && (
+        {!isSqlite && !isIotdb && (
           <div className="space-y-3 rounded-lg border border-border/70 bg-surface-muted/20 p-3.5">
             <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
               <div className="min-w-0">
@@ -578,13 +593,14 @@ export function ConnectionDialog({
         <label
           className={cn(
             "flex cursor-pointer items-start gap-3 rounded-lg border border-border/70 bg-surface/40 px-3.5 py-3 transition-colors hover:bg-accent/40",
-            cfg.read_only && "border-brand/40 bg-brand/[0.05]"
+            (cfg.read_only || isIotdb) && "border-brand/40 bg-brand/[0.05]"
           )}
         >
           <input
             type="checkbox"
             className="mt-0.5 h-4 w-4 shrink-0 accent-brand"
-            checked={!!cfg.read_only}
+            checked={isIotdb || !!cfg.read_only}
+            disabled={isIotdb}
             onChange={(e) => update("read_only", e.target.checked)}
           />
           <span className="min-w-0">

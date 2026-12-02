@@ -13,6 +13,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+iotdb-client-rust = { git = "https://github.com/apache/iotdb-client-rust", rev = "54bfa1fa65c8d80ca9952dd5dcd1e5d16ef9105d" }
+percent-encoding = "2"
 fs2 = "0.4.3"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"

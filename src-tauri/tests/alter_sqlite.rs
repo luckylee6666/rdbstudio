@@ -35,6 +35,7 @@ async fn alter_plan_add_column() {
             // add a new column
             edit(None, "nickname", "TEXT", true, None),
         ],
+        original_columns: None,
     };
     let plan = alter::generate_alter(&pool, None, "users", &change)
         .await
@@ -61,6 +62,7 @@ async fn alter_plan_rename_column() {
             edit(Some("age"), "age", "INTEGER", true, None),
             edit(Some("email"), "email", "TEXT", true, None),
         ],
+        original_columns: None,
     };
     let plan = alter::generate_alter(&pool, None, "users", &change)
         .await
@@ -88,6 +90,7 @@ async fn alter_plan_drop_column() {
             edit(Some("name"), "name", "TEXT", false, None),
             edit(Some("age"), "age", "INTEGER", true, None),
         ],
+        original_columns: Some(vec!["id".into(), "name".into(), "age".into(), "email".into()]),
     };
     let plan = alter::generate_alter(&pool, None, "users", &change)
         .await
@@ -114,6 +117,7 @@ async fn alter_plan_sqlite_type_change_produces_warning() {
             edit(Some("age"), "age", "BIGINT", false, Some("0")),
             edit(Some("email"), "email", "TEXT", true, None),
         ],
+        original_columns: None,
     };
     let plan = alter::generate_alter(&pool, None, "users", &change)
         .await
@@ -136,6 +140,28 @@ async fn alter_plan_sqlite_type_change_produces_warning() {
             s
         );
     }
+}
+
+#[tokio::test]
+async fn alter_plan_snapshot_does_not_drop_externally_added_column() {
+    let pool = common::mem_pool().await;
+    common::seed_users(&pool).await;
+    let rdbstudio_lib::db::pool::DbPool::Sqlite(sqlite) = &pool else { unreachable!() };
+    sqlx::query("ALTER TABLE users ADD COLUMN external TEXT")
+        .execute(sqlite)
+        .await
+        .unwrap();
+    let change = DesignerChange {
+        columns: vec![
+            edit(Some("id"), "id", "INTEGER", true, None),
+            edit(Some("name"), "name", "TEXT", false, None),
+            edit(Some("age"), "age", "INTEGER", true, None),
+        ],
+        original_columns: Some(vec!["id".into(), "name".into(), "age".into(), "email".into()]),
+    };
+    let plan = alter::generate_alter(&pool, None, "users", &change).await.unwrap();
+    assert!(plan.statements.iter().any(|s| s.contains("DROP COLUMN") && s.contains("\"email\"")));
+    assert!(!plan.statements.iter().any(|s| s.contains("DROP COLUMN") && s.contains("\"external\"")));
 }
 
 #[tokio::test]

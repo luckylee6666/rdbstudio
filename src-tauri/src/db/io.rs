@@ -8,7 +8,10 @@ use sqlx::Arguments;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Preview is deliberately small even when callers pass an untrusted limit.
+pub const MAX_CSV_PREVIEW_ROWS: usize = 100;
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -95,7 +98,17 @@ pub async fn export_table(
         None
     };
 
-    let file = File::create(&opts.path)?;
+    // Never write directly to the selected path: a query or disk error must
+    // preserve an existing export. This also keeps a SQLite source database
+    // from being truncated if a user accidentally chooses it as the target.
+    let destination = export_destination(pool, Path::new(&opts.path)).await?;
+    let parent = destination
+        .parent()
+        .ok_or_else(|| AppError::msg("export path has no parent directory"))?;
+    let staged = tempfile::Builder::new()
+        .prefix(".rdbstudio-export-")
+        .tempfile_in(parent)?;
+    let file = staged.reopen()?;
     let mut w = BufWriter::new(file);
 
     let mut offset: u32 = 0;
@@ -110,16 +123,6 @@ pub async fn export_table(
             w.write_all(b";")?;
         }
         w.write_all(b"\n\n")?;
-    }
-
-    if matches!(opts.format, ExportFormat::Sql) && !opts.include_data {
-        w.flush()?;
-        let size = std::fs::metadata(&opts.path).map(|m| m.len()).unwrap_or(0);
-        return Ok(ExportReport {
-            rows_written: 0,
-            bytes: size,
-            elapsed_ms: start.elapsed().as_millis() as u64,
-        });
     }
 
     // Deterministic paging: without a stable ORDER BY, LIMIT/OFFSET batches
@@ -141,41 +144,52 @@ pub async fn export_table(
         })
         .unwrap_or_default();
 
-    if let ExportFormat::Json = opts.format { w.write_all(b"[\n")? }
+    if !matches!(opts.format, ExportFormat::Sql) || opts.include_data {
+        if let ExportFormat::Json = opts.format {
+            w.write_all(b"[\n")?
+        }
 
-    loop {
-        let q = TableQuery {
-            schema: schema.map(String::from),
-            table: table.to_string(),
-            limit: batch_size,
-            offset,
-            order_by: None,
-            order_by_multi: order_by.clone(),
-            filters: vec![],
-            where_raw: None,
-        };
-        let r = data::fetch(pool, &q).await?;
-        if first && !r.columns.is_empty() {
-            write_header(&mut w, &r, opts)?;
-            first = false;
+        loop {
+            let q = TableQuery {
+                schema: schema.map(String::from),
+                table: table.to_string(),
+                limit: batch_size,
+                offset,
+                order_by: None,
+                order_by_multi: order_by.clone(),
+                filters: vec![],
+                where_raw: None,
+            };
+            let r = data::fetch(pool, &q).await?;
+            if first && !r.columns.is_empty() {
+                write_header(&mut w, &r, opts)?;
+                first = false;
+            }
+            if r.rows.is_empty() {
+                break;
+            }
+            write_rows(&mut w, &r, opts, rows, schema, table, pool.driver())?;
+            rows += r.rows.len() as u64;
+            if r.rows.len() < batch_size as usize {
+                break;
+            }
+            offset = offset
+                .checked_add(batch_size)
+                .ok_or_else(|| AppError::msg("export offset exceeds supported range"))?;
         }
-        if r.rows.is_empty() {
-            break;
+
+        if let ExportFormat::Json = opts.format {
+            w.write_all(b"\n]\n")?
         }
-        write_rows(&mut w, &r, opts, rows, schema, table, pool.driver())?;
-        rows += r.rows.len() as u64;
-        if r.rows.len() < batch_size as usize {
-            break;
-        }
-        offset = offset
-            .checked_add(batch_size)
-            .ok_or_else(|| AppError::msg("export offset exceeds supported range"))?;
     }
 
-    if let ExportFormat::Json = opts.format { w.write_all(b"\n]\n")? }
-
     w.flush()?;
-    let size = std::fs::metadata(&opts.path).map(|m| m.len()).unwrap_or(0);
+    w.get_ref().sync_all()?;
+    drop(w);
+    let size = staged.as_file().metadata()?.len();
+    staged
+        .persist(&destination)
+        .map_err(|error| AppError::msg(format!("failed to save export: {}", error.error)))?;
     Ok(ExportReport {
         rows_written: rows,
         bytes: size,
@@ -183,11 +197,66 @@ pub async fn export_table(
     })
 }
 
-fn write_header(
-    w: &mut BufWriter<File>,
-    r: &QueryResult,
-    opts: &ExportOptions,
-) -> AppResult<()> {
+/// Resolve a destination even when the file does not exist yet. Existing
+/// targets are canonicalized so a symlink cannot bypass SQLite source checks.
+fn resolved_export_destination(path: &Path) -> AppResult<PathBuf> {
+    if path.exists() {
+        return Ok(path.canonicalize()?);
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(parent.canonicalize()?.join(
+        path.file_name()
+            .ok_or_else(|| AppError::msg("export path has no file name"))?,
+    ))
+}
+
+async fn export_destination(pool: &DbPool, path: &Path) -> AppResult<PathBuf> {
+    let destination = resolved_export_destination(path)?;
+    let DbPool::Sqlite(sqlite) = pool else {
+        return Ok(destination);
+    };
+
+    let databases: Vec<(i64, String, String)> = sqlx::query_as("PRAGMA database_list")
+        .fetch_all(sqlite)
+        .await?;
+    for (_, _, file) in databases {
+        if file.is_empty() {
+            continue;
+        }
+        let source = Path::new(&file).canonicalize()?;
+        let mut protected = vec![source];
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = protected[0].as_os_str().to_os_string();
+            sidecar.push(suffix);
+            protected.push(PathBuf::from(sidecar));
+        }
+        if protected.contains(&destination) {
+            return Err(AppError::msg(
+                "export destination must not overwrite an open SQLite database or its journal",
+            ));
+        }
+        #[cfg(unix)]
+        if let (Ok(source_meta), Ok(destination_meta)) = (
+            std::fs::metadata(&protected[0]),
+            std::fs::metadata(&destination),
+        ) {
+            use std::os::unix::fs::MetadataExt;
+            if source_meta.dev() == destination_meta.dev()
+                && source_meta.ino() == destination_meta.ino()
+            {
+                return Err(AppError::msg(
+                    "export destination must not overwrite an open SQLite database or its journal",
+                ));
+            }
+        }
+    }
+    Ok(destination)
+}
+
+fn write_header(w: &mut BufWriter<File>, r: &QueryResult, opts: &ExportOptions) -> AppResult<()> {
     if !opts.include_header {
         return Ok(());
     }
@@ -563,7 +632,7 @@ pub async fn import_csv(
     let mut errors: Vec<String> = Vec::new();
 
     match pool {
-        DbPool::Redis(_) => return crate::db::redis_ops::unsupported("Import CSV"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) => return crate::db::relational_only("Import CSV"),
         DbPool::Sqlite(p) => {
             let mut tx = p.begin().await?;
             if matches!(opts.mode, ImportMode::TruncateInsert) {
@@ -758,7 +827,7 @@ fn clear_table_sql(driver: DriverKind, target: &str) -> String {
         // SQLite has no TRUNCATE. MySQL's TRUNCATE is DDL and implicitly
         // commits, so DELETE is required to preserve import rollback safety.
         DriverKind::Sqlite | DriverKind::Mysql => format!("DELETE FROM {}", target),
-        DriverKind::Redis => String::new(),
+        DriverKind::Redis | DriverKind::Iotdb => String::new(),
     }
 }
 
@@ -892,7 +961,13 @@ pub struct CsvPreview {
     pub total_sampled: u64,
 }
 
-pub fn preview_csv(path: &str, delimiter: char, has_header: bool, limit: usize) -> AppResult<CsvPreview> {
+pub fn preview_csv(
+    path: &str,
+    delimiter: char,
+    has_header: bool,
+    limit: usize,
+) -> AppResult<CsvPreview> {
+    let limit = limit.min(MAX_CSV_PREVIEW_ROWS);
     let mut rdr = csv::ReaderBuilder::new()
         .delimiter(delimiter as u8)
         .has_headers(has_header)
@@ -906,9 +981,9 @@ pub fn preview_csv(path: &str, delimiter: char, has_header: bool, limit: usize) 
     let mut sample = Vec::new();
     let mut total = 0u64;
     for r in rdr.records() {
+        let r = r?;
         total += 1;
         if sample.len() < limit {
-            let r = r?;
             sample.push(r.iter().map(|s| s.to_string()).collect());
         }
     }

@@ -27,6 +27,11 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Deserialize)]
 pub struct DesignerChange {
     pub columns: Vec<ColumnEdit>,
+    /// Column names present when the designer was opened. When supplied, a
+    /// column added by another session after that point is not mistaken for a
+    /// user-requested deletion. Omitted for compatibility with older callers.
+    #[serde(default)]
+    pub original_columns: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -42,6 +47,11 @@ pub async fn generate_alter(
     change: &DesignerChange,
 ) -> AppResult<AlterPlan> {
     let driver = pool.driver();
+    if driver == DriverKind::Iotdb {
+        return Err(AppError::msg(
+            "table designer changes are not supported for IoTDB",
+        ));
+    }
     let current = design::describe(pool, schema, table).await?;
     let qualified = match schema {
         Some(s) if !s.is_empty() => format!(
@@ -129,18 +139,24 @@ pub async fn generate_alter(
                         }
                     }
                 } else {
-                    warnings.push(format!(
-                        "original column '{}' no longer exists; skipping",
+                    return Err(AppError::msg(format!(
+                        "original column '{}' no longer exists; refresh the table before applying changes",
                         orig
-                    ));
+                    )));
                 }
             }
         }
     }
 
-    // Dropped columns = present currently but not referenced in edits
+    // A snapshot makes concurrent external additions safe: only a column the
+    // designer originally saw can be an intentional deletion. Old callers
+    // omit it and retain the historic "current minus edits" behavior.
     for cur_col in &current.columns {
-        if !kept_originals.contains(&cur_col.name) {
+        if should_drop_column(
+            &cur_col.name,
+            &kept_originals,
+            change.original_columns.as_deref(),
+        ) {
             statements.push(format!(
                 "ALTER TABLE {} DROP COLUMN {}",
                 qualified,
@@ -153,6 +169,35 @@ pub async fn generate_alter(
         statements,
         warnings,
     })
+}
+
+fn should_drop_column(name: &str, kept: &[String], opened: Option<&[String]>) -> bool {
+    !kept.iter().any(|column| column == name)
+        && opened.is_none_or(|columns| columns.iter().any(|column| column == name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_drop_column;
+
+    #[test]
+    fn snapshot_preserves_columns_added_after_the_designer_opened() {
+        let opened = vec!["id".into(), "name".into()];
+        let kept = vec!["id".into(), "name".into()];
+        assert!(!should_drop_column("external", &kept, Some(&opened)));
+    }
+
+    #[test]
+    fn snapshot_keeps_explicit_deletion_of_an_opened_column() {
+        let opened = vec!["id".into(), "name".into()];
+        let kept = vec!["id".into()];
+        assert!(should_drop_column("name", &kept, Some(&opened)));
+    }
+
+    #[test]
+    fn absent_snapshot_preserves_legacy_delete_behavior() {
+        assert!(should_drop_column("name", &["id".into()], None));
+    }
 }
 
 fn add_column(driver: DriverKind, qualified: &str, c: &ColumnEdit) -> String {
@@ -218,7 +263,10 @@ pub async fn apply_statements(
 ) -> AppResult<Vec<String>> {
     let mut applied = Vec::new();
     match pool {
-        DbPool::Redis(_) => return crate::db::redis_ops::unsupported("Apply ALTER"),
+        DbPool::Redis(_) => return crate::db::relational_only("Apply ALTER"),
+        DbPool::Iotdb(_) => {
+            return Err(AppError::msg("Apply ALTER is not supported for IoTDB"));
+        }
         DbPool::Sqlite(p) => {
             let mut tx = p.begin().await?;
             for s in statements {

@@ -38,6 +38,7 @@ const TYPE_OPTIONS: Record<DriverKind, string[]> = {
     "INTEGER", "REAL", "TEXT", "BLOB", "NUMERIC",
   ],
   redis: [],
+  iotdb: [],
 };
 
 const blankColumn = (id: number): ColumnDraft => ({

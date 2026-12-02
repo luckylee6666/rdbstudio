@@ -155,6 +155,9 @@ export const api = {
       ...(sessionId ? { sessionId } : {}),
       ...(opts?.recordHistory === false ? { recordHistory: false } : {}),
     }),
+  /** IoTDB's native RPC endpoint is deliberately read-only in the desktop UI. */
+  iotdbQuery: (id: string, sql: string) =>
+    invoke<QueryResult>("iotdb_query", { connectionId: id, sql }),
   queryParameterNames: (id: string, sqls: string[], sessionId: string, queryId: string, sourceScript = false, futureSets = false) =>
     invoke<{ names: string[]; generation: number }>("query_parameter_names", { id, sqls, sessionId, queryId, ...(sourceScript ? { sourceScript: true } : {}), ...(futureSets ? { futureSets: true } : {}) }),
   executeParameterBatch: (id: string, request: { source: string; sets: QueryParameter[][]; sessionId: string; queryId: string; atomic: boolean; generation?: number }) =>

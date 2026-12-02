@@ -3,6 +3,8 @@ mod common;
 use rdbstudio_lib::db::io::{
     self, ExportFormat, ExportOptions, ImportCsvOptions, ImportMode, MaskKind,
 };
+use rdbstudio_lib::db::pool::DbPool;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::collections::HashMap;
 
 fn csv_opts(path: &str) -> ExportOptions {
@@ -52,6 +54,70 @@ async fn export_csv_and_preview() {
     assert!(headers.contains(&"name".to_string()));
     assert_eq!(preview.sample_rows.len(), 3);
     assert_eq!(preview.total_sampled, 3);
+}
+
+#[tokio::test]
+async fn failed_export_preserves_existing_destination() {
+    let pool = common::mem_pool().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("existing.csv");
+    std::fs::write(&target, b"keep this export").expect("seed target");
+
+    let err = io::export_table(
+        &pool,
+        None,
+        "missing_table",
+        &csv_opts(target.to_str().expect("utf8 path")),
+    )
+    .await
+    .expect_err("missing source table should fail");
+
+    assert!(!err.to_string().is_empty());
+    assert_eq!(
+        std::fs::read(&target).expect("read target"),
+        b"keep this export"
+    );
+}
+
+#[tokio::test]
+async fn export_refuses_to_overwrite_open_sqlite_database() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let database = dir.path().join("source.db");
+    let sqlite = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&database)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("connect file database");
+    sqlx::query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+        .execute(&sqlite)
+        .await
+        .expect("create users");
+    let pool = DbPool::Sqlite(sqlite);
+
+    let err = io::export_table(
+        &pool,
+        None,
+        "users",
+        &csv_opts(database.to_str().expect("utf8 path")),
+    )
+    .await
+    .expect_err("database path must be rejected as an export target");
+    assert!(err.to_string().contains("must not overwrite"));
+
+    let DbPool::Sqlite(sqlite) = &pool else {
+        unreachable!();
+    };
+    let tables: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'users'",
+    )
+    .fetch_one(sqlite)
+    .await
+    .expect("database remains readable");
+    assert_eq!(tables, 1);
 }
 
 #[tokio::test]

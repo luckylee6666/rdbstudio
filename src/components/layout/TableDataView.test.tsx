@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { TableDataView } from "./TableDataView";
+import { duplicateNoPkRowKeys, rowKeyOf, TableDataView } from "./TableDataView";
 import type { WorkspaceTab } from "@/types";
 import { usePrefs } from "@/store/prefs";
 
@@ -103,5 +103,15 @@ describe("TableDataView table identity", () => {
       expect(screen.getByTestId("column-names")).toHaveTextContent("id,amount")
     );
     expect(screen.getByTestId("column-names")).not.toHaveTextContent("name");
+  });
+});
+
+describe("no-primary-key identity", () => {
+  it("marks only completely duplicate rows as ambiguous while preserving unique rows", () => {
+    const duplicate = ["same", 1];
+    const unique = ["unique", 1];
+    const ambiguous = duplicateNoPkRowKeys([duplicate, unique, duplicate]);
+    expect(ambiguous.has(rowKeyOf([], 0, duplicate, []))).toBe(true);
+    expect(ambiguous.has(rowKeyOf([], 0, unique, []))).toBe(false);
   });
 });

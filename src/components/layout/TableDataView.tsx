@@ -43,7 +43,7 @@ type Pending =
   | { kind: "insert"; rowKey: string; values: Record<string, unknown> }
   | { kind: "delete"; rowKey: string; pk: Record<string, unknown> };
 
-function rowKeyOf(
+export function rowKeyOf(
   pkCols: ColumnInfo[],
   _rowIndex: number,
   values: unknown[],
@@ -61,6 +61,16 @@ function rowKeyOf(
       return `${pk.name}=${JSON.stringify(values[idx] ?? null)}`;
     })
     .join("|");
+}
+
+/** Duplicate no-PK rows cannot be addressed safely by the backend's all-column WHERE. */
+export function duplicateNoPkRowKeys(rows: unknown[][]): Set<string> {
+  const counts = new Map<string, number>();
+  for (const values of rows) {
+    const key = rowKeyOf([], 0, values, []);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return new Set([...counts].filter(([, count]) => count > 1).map(([key]) => key));
 }
 
 export function TableDataView({ tab }: { tab: WorkspaceTab }) {
@@ -295,8 +305,11 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
   }, [connectionId, table, schema, order, filterKey, whereRaw, pageSize]);
 
   const gridRows: GridRow[] = useMemo(() => {
+    const ambiguousNoPk = pkCols.length === 0 ? duplicateNoPkRowKeys(rows) : new Set<string>();
     const base: GridRow[] = rows.map((vals, idx) => {
       const key = rowKeyOf(pkCols, idx, vals, columns);
+      const rowEditable = !ambiguousNoPk.has(key);
+      const formKey = rowEditable ? key : `${key}#${idx}`;
       const pend = pending.get(key);
       if (pend?.kind === "delete") {
         return {
@@ -305,6 +318,8 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
           kind: "existing",
           deleted: true,
           originalValues: vals,
+          editable: rowEditable,
+          formKey,
         };
       }
       if (pend?.kind === "update") {
@@ -323,9 +338,11 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
           kind: "existing",
           dirtyCols: dirty,
           originalValues: vals,
+          editable: rowEditable,
+          formKey,
         };
       }
-      return { key, values: vals, kind: "existing", originalValues: vals };
+      return { key, formKey, values: vals, kind: "existing", originalValues: vals, editable: rowEditable };
     });
 
     // Prepend inserts so they're visible without scrolling
@@ -338,6 +355,7 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
         values: vals,
         kind: "insert",
         dirtyCols: new Set(columns.map((_, i) => i)),
+        formKey: p.rowKey,
       });
     }
     return [...inserts, ...base];

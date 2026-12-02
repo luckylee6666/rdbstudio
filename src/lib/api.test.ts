@@ -179,6 +179,23 @@ describe("api", () => {
     expect(got).toEqual(plan);
   });
 
+  it("generateAlterDdl sends the designer's original column snapshot", async () => {
+    const calls = installRecorder(() => ({ statements: [], warnings: [] }));
+    const change: DesignerChange = {
+      columns: [],
+      original_columns: ["id", "name"],
+    };
+
+    await api.generateAlterDdl("c1", "t", change, "public");
+
+    expect(calls[0].payload).toEqual({
+      id: "c1",
+      table: "t",
+      change,
+      schema: "public",
+    });
+  });
+
   it("propagates errors thrown by the mocked IPC handler", async () => {
     mockIPC(() => {
       throw new Error("boom");

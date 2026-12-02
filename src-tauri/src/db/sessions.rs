@@ -45,7 +45,7 @@ impl EditorConnection {
             DbPool::Sqlite(p) => Self::Sqlite(p.acquire().await?.detach()),
             DbPool::Postgres(p) => Self::Postgres(p.acquire().await?.detach()),
             DbPool::Mysql(p) => Self::Mysql(p.acquire().await?.detach()),
-            DbPool::Redis(_) => return Err(AppError::msg("Redis has no SQL session")),
+            DbPool::Redis(_) | DbPool::Iotdb(_) => return Err(AppError::msg("this driver has no SQL session")),
         })
     }
     async fn ping(&mut self) -> bool {

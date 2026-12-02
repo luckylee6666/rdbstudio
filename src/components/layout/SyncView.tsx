@@ -19,7 +19,7 @@ import { useConnections } from "@/store/connections";
 import { useI18n } from "@/store/i18n";
 import type { ConnectionConfig, TreeEntry } from "@/types";
 
-const acceptSql = (c: ConnectionConfig) => c.driver !== "redis";
+const acceptSql = (c: ConnectionConfig) => c.driver !== "redis" && c.driver !== "iotdb";
 const CUSTOM_TABLE = "\u0000custom";
 /** Changes that are reported for review but never block the transfer. */
 const INFO_KINDS = new Set(["not_copied", "foreign_keys_not_copied", "checks_not_copied", "index_not_copied", "target_only_column"]);
@@ -32,7 +32,7 @@ export function SyncView() {
   const lang = useI18n((s) => s.lang);
   const t = (key: Parameters<typeof syncText>[1]) => syncText(lang, key);
   const sqlConnections = useMemo(
-    () => connections.filter((c) => c.driver !== "redis"),
+    () => connections.filter(acceptSql),
     [connections]
   );
   const [sourceId, setSourceId] = useState("");

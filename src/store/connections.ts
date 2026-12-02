@@ -213,7 +213,11 @@ export const useConnections = create<ConnectionsState>((set, get) => {
         status: { ...get().status, [id]: "connected" },
         versions: { ...get().versions, [id]: s.server_version ?? undefined },
       });
-      await get().loadDatabases(id);
+      // IoTDB exposes a hierarchical time-series namespace, not relational
+      // databases/tables. Its dedicated workspace issues SHOW queries instead.
+      if (get().list.find((c) => c.id === id)?.driver !== "iotdb") {
+        await get().loadDatabases(id);
+      }
     } catch (e: unknown) {
       bumpGeneration(lifecycleGenerations, id);
       set({

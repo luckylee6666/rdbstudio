@@ -51,6 +51,7 @@ export function DesignerView({ tab }: { tab: WorkspaceTab }) {
 
   const [editing, setEditing] = useState(false);
   const [edits, setEdits] = useState<ColumnEdit[]>([]);
+  const [originalColumns, setOriginalColumns] = useState<string[]>([]);
   const [plan, setPlan] = useState<AlterPlan | null>(null);
   const [planOpen, setPlanOpen] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -73,6 +74,7 @@ export function DesignerView({ tab }: { tab: WorkspaceTab }) {
       setDesc(d);
       setDdl(s);
       setEdits(detailsToEdits(d.columns));
+      setOriginalColumns(d.columns.map((column) => column.name));
     } catch (e) {
       setError(String(e));
     } finally {
@@ -99,7 +101,7 @@ export function DesignerView({ tab }: { tab: WorkspaceTab }) {
       const p = await api.generateAlterDdl(
         connectionId,
         table,
-        { columns: edits },
+        { columns: edits, original_columns: originalColumns },
         schema
       );
       setPlan(p);

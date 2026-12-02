@@ -7,15 +7,21 @@ pub enum DriverKind {
     Postgres,
     Mysql,
     Redis,
+    Iotdb,
 }
 
 impl DriverKind {
+    pub fn is_relational(self) -> bool {
+        matches!(self, Self::Mysql | Self::Postgres | Self::Sqlite)
+    }
+
     pub fn default_port(self) -> Option<u16> {
         match self {
             DriverKind::Sqlite => None,
             DriverKind::Postgres => Some(5432),
             DriverKind::Mysql => Some(3306),
             DriverKind::Redis => Some(6379),
+            DriverKind::Iotdb => Some(6667),
         }
     }
 }

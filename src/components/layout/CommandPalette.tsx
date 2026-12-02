@@ -77,7 +77,7 @@ export function CommandPalette() {
     }
 
     for (const c of list) {
-      if ((status[c.id] ?? "disconnected") !== "connected") continue;
+      if ((status[c.id] ?? "disconnected") !== "connected" || c.driver === "iotdb") continue;
       out.push({
         id: `new-query:${c.id}`,
         group: "Queries",
@@ -246,7 +246,7 @@ export function CommandPalette() {
       className="fixed inset-0 z-50 flex items-start justify-center pt-24"
       onMouseDown={(e) => e.target === e.currentTarget && closePalette()}
     >
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
+      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onMouseDown={closePalette} />
       <div className="relative flex max-h-[70vh] w-[640px] max-w-[92vw] flex-col overflow-hidden rounded-xl border border-border/80 bg-surface-elevated shadow-elevated">
         <div className="flex items-center gap-2 border-b border-border/70 px-4 py-3">
           <Search className="h-4 w-4 text-muted-foreground" />

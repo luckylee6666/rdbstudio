@@ -505,7 +505,9 @@ pub async fn apply_structure(target: &DbPool, plan: &StructurePlan) -> AppResult
                 sqlx::query(statement).execute(pool).await?;
             }
         }
-        DbPool::Redis(_) => return crate::db::redis_ops::unsupported("Structure synchronization"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) => {
+            return crate::db::relational_only("Structure synchronization")
+        }
     }
     Ok(plan.statements.len())
 }
@@ -665,9 +667,9 @@ fn validate_request(source: &DbPool, target: &DbPool, request: &SyncRequest) -> 
     if request.source_table.trim().is_empty() || request.target_table.trim().is_empty() {
         return Err(AppError::msg("source and target table names are required"));
     }
-    if source.driver() == DriverKind::Redis || target.driver() == DriverKind::Redis {
+    if !source.driver().is_relational() || !target.driver().is_relational() {
         return Err(AppError::msg(
-            "Redis is not supported for relational synchronization",
+            "Synchronization requires a relational database",
         ));
     }
     Ok(())
@@ -702,7 +704,7 @@ async fn table_kind(pool: &DbPool, schema: Option<&str>, table: &str) -> AppResu
         .fetch_optional(p)
         .await
         .map_err(AppError::from),
-        DbPool::Redis(_) => crate::db::redis_ops::unsupported("Relational table lookup"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) => crate::db::relational_only("Relational table lookup"),
     }
 }
 
@@ -740,7 +742,7 @@ async fn list_table_names(
         .fetch_all(p)
         .await
         .map_err(AppError::from),
-        DbPool::Redis(_) => crate::db::redis_ops::unsupported("Relational table listing"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) => crate::db::relational_only("Relational table listing"),
     }
 }
 
@@ -1245,7 +1247,9 @@ async fn unmodeled_features(
                 );
             }
         }
-        DbPool::Redis(_) => return crate::db::redis_ops::unsupported("Structure synchronization"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) => {
+            return crate::db::relational_only("Structure synchronization")
+        }
     }
     Ok((features, notes))
 }
@@ -1531,7 +1535,11 @@ fn target_type(
             },
             DriverKind::Sqlite if src.contains("bigint") => "TEXT".into(),
             DriverKind::Sqlite => "INTEGER".into(),
-            DriverKind::Redis => return Err(AppError::msg("Redis target is unsupported")),
+            DriverKind::Redis | DriverKind::Iotdb => {
+                return Err(AppError::msg(
+                    "Synchronization requires a relational target",
+                ))
+            }
         };
         return Ok(ty);
     }
@@ -1541,7 +1549,11 @@ fn target_type(
             DriverKind::Postgres if col.is_identity => "BIGINT",
             DriverKind::Postgres => "BIGSERIAL",
             DriverKind::Mysql => "BIGINT",
-            DriverKind::Redis => return Err(AppError::msg("Redis target is unsupported")),
+            DriverKind::Redis | DriverKind::Iotdb => {
+                return Err(AppError::msg(
+                    "Synchronization requires a relational target",
+                ))
+            }
         },
         (DriverKind::Sqlite, "integer") => "INTEGER",
         (DriverKind::Postgres, "integer") => "BIGINT",
@@ -1594,7 +1606,11 @@ fn target_type(
             DriverKind::Mysql => format!("{}({})", base, len),
             DriverKind::Postgres => format!("{}({})", base, len),
             DriverKind::Sqlite => format!("{}({})", base, len),
-            DriverKind::Redis => return Err(AppError::msg("Redis target is unsupported")),
+            DriverKind::Redis | DriverKind::Iotdb => {
+                return Err(AppError::msg(
+                    "Synchronization requires a relational target",
+                ))
+            }
         };
     } else if family == "datetime" {
         ty = match (target_driver, datetime_kind(&col.data_type)) {
@@ -1607,7 +1623,11 @@ fn target_type(
             (DriverKind::Mysql, "time") => "TIME".into(),
             (DriverKind::Mysql, "timestamp_tz") => "TIMESTAMP".into(),
             (DriverKind::Mysql, _) => "DATETIME".into(),
-            (DriverKind::Redis, _) => return Err(AppError::msg("Redis target is unsupported")),
+            (DriverKind::Redis | DriverKind::Iotdb, _) => {
+                return Err(AppError::msg(
+                    "Synchronization requires a relational target",
+                ))
+            }
         };
     }
     Ok(ty)
@@ -1955,8 +1975,8 @@ impl SnapshotConnection {
                 .await?;
                 Ok(Self::Mysql(conn))
             }
-            DbPool::Redis(_) => Err(AppError::msg(
-                "Redis is not supported for relational synchronization",
+            DbPool::Redis(_) | DbPool::Iotdb(_) => Err(AppError::msg(
+                "Synchronization requires a relational database",
             )),
         }
     }
@@ -2055,8 +2075,8 @@ pub async fn search(pool: &DbPool, request: &SearchRequest) -> AppResult<SearchR
             "search text or table name exceeds the supported length",
         ));
     }
-    if pool.driver() == DriverKind::Redis {
-        return crate::db::redis_ops::unsupported("Global data search");
+    if !pool.driver().is_relational() {
+        return crate::db::relational_only("Global data search");
     }
     let schema = if pool.driver() == DriverKind::Postgres
         && request
@@ -2117,7 +2137,9 @@ pub async fn search(pool: &DbPool, request: &SearchRequest) -> AppResult<SearchR
                 (DriverKind::Mysql, false) => format!("{} LIKE ? ESCAPE '!'", cast),
                 (DriverKind::Sqlite, true) => format!("INSTR({}, ?) > 0", cast),
                 (DriverKind::Sqlite, false) => format!("{} LIKE ? ESCAPE '!'", cast),
-                (DriverKind::Redis, _) => unreachable!("Redis search is rejected above"),
+                (DriverKind::Redis | DriverKind::Iotdb, _) => {
+                    unreachable!("Non-relational search is rejected above")
+                }
             };
             let pk_select = pk_names
                 .iter()

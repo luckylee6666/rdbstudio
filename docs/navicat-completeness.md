@@ -10,11 +10,19 @@
 
 状态约定：**已有基础**表示已有实现但仍需逐项覆盖差距；**本轮实现**表示工作区已实现，尚未发布；**待实现**表示没有满足该项的完整实现；**待验收**表示缺少对应平台或环境的实际证据。
 
+## 2026-12-02 开发版复核
+
+生产发布基线为 `v0.3.0`。本次复核基于 `develop` 的 `baa1330` 及其后的 IoTDB 功能分支。已具备连接管理、关系库查询与数据编辑、查询构建器、有限的同步与离线建模；下表的跨引擎覆盖、高级建模、多页 BI、自动化调度和多人协作仍有缺口。对照的是功能和工作流。[Navicat Premium 官方矩阵](https://www.navicat.com/en/products/navicat-premium-feature-matrix)
+
+本次增加 Apache IoTDB 原生 RPC 树模型的连接测试、对象浏览和只读查询。关系库设计、备份、同步和事务编辑器不适用于此驱动。[Apache IoTDB Rust 客户端](https://github.com/apache/iotdb-client-rust)
+
+在 macOS 原生 WKWebView 中实测了新建连接、测试并保存配置、从连接树打开查询面板、显示服务端版本，以及浏览数据库、设备和时间序列。IoTDB 2.0.5 真实例通过只读 SELECT 和元数据查询。SQLite、PostgreSQL、MySQL 和 Redis 各通过一次产品后端只读查询；本轮桌面验收验证了四种驱动的连接测试。
+
 ## 功能矩阵与验收门槛
 
 | 模块 | 当前状态与差距 | 完成所需证据 |
 | --- | --- | --- |
-| SQLite、PostgreSQL、MySQL、Redis | 已有基础；当前四种驱动 | 连接生命周期、读写/类型/事务/取消/对象操作及版本边界的真实数据库回归 |
+| SQLite、PostgreSQL、MySQL、Redis | 已有基础；这四种驱动可读写 | 连接生命周期、读写/类型/事务/取消/对象操作及版本边界的真实数据库回归 |
 | 其余主流引擎 | SQL Server、Oracle、MongoDB、Snowflake 待实现；MariaDB 需独立验证 | 驱动、元数据、类型保真、执行、设计、迁移、备份等按引擎逐项验收 |
 | 托管数据库 | AWS、Azure、GCP、Oracle Cloud、Atlas、Redis Cloud、阿里、腾讯、华为服务待逐项适配验证 | 实际端点、TLS、认证、服务限制、网络重连验收；协议可连接不等于整项完成 |
 | 兼容引擎 | OceanBase、TiDB、Fujitsu PG、达梦、KingbaseES、IvorySQL、Garnet、openGauss、PolarDB/Xscale、GaussDB 等待验证/适配 | 各自模式与平台的可运行兼容性清单，不泛称完全兼容 |

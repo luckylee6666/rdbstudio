@@ -81,6 +81,20 @@ describe("RowFormEditor", () => {
     expect(onCellEdit).not.toHaveBeenCalled();
   });
 
+  it("pages across duplicate no-PK rows using form keys and never emits their edit callbacks", () => {
+    onCellEdit.mockClear(); onRowDelete.mockClear(); onRowRevert.mockClear();
+    const duplicate = (formKey: string): GridRow => ({ key: "row:same", formKey, values: ["same"], kind: "existing", editable: false });
+    render(<RowFormEditor columns={[column("name", "TEXT")]} rows={[duplicate("row:same#0"), duplicate("row:same#1")]} editable onCellEdit={onCellEdit} onRowDelete={onRowDelete} onRowRevert={onRowRevert} />);
+    expect(screen.getByText("Row 1 of 2")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "name" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Delete row" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Next row" }));
+    expect(screen.getByText("Row 2 of 2")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "name" }), { target: { value: "changed" } });
+    fireEvent.blur(screen.getByRole("textbox", { name: "name" }));
+    expect(onCellEdit).not.toHaveBeenCalled();
+  });
+
   it("stacks row fields when the measured form container is narrow", () => {
     let resize!: ResizeObserverCallback;
     let observed: Element | null = null;

@@ -28,6 +28,10 @@ export interface GridRow {
   dirtyCols?: Set<number>;
   deleted?: boolean;
   originalValues?: unknown[];
+  /** False only for duplicate no-PK rows: WHERE-on-all-columns is ambiguous. */
+  editable?: boolean;
+  /** Unique view-local key for form navigation; `key` can repeat for ambiguous no-PK rows. */
+  formKey?: string;
 }
 
 interface Props {
@@ -272,14 +276,14 @@ export function TableDataGrid({
                   <RowNumberCell
                     index={vr.index}
                     row={row}
-                    editable={editable}
+                    editable={editable && row.editable !== false}
                     onRevert={() => onRowRevert(row.key)}
                     onDelete={() => onRowDelete(row.key)}
                   />
                   {columns.map((c, i) => {
                     const cellEditable =
                       !row.deleted &&
-                      (row.kind === "insert" || editable);
+                      (row.kind === "insert" || (editable && row.editable !== false));
                     return (
                       <EditableCell
                         key={c.name}

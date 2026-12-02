@@ -276,7 +276,8 @@ export function RowFormEditor({
   const t = useT();
   const [localKey, setLocalKey] = useState<string>("");
   const currentKey = selectedKey ?? localKey;
-  const index = useMemo(() => Math.max(0, rows.findIndex((r) => r.key === currentKey)), [rows, currentKey]);
+  const formKey = (row: GridRow) => row.formKey ?? row.key;
+  const index = useMemo(() => Math.max(0, rows.findIndex((r) => formKey(r) === currentKey)), [rows, currentKey]);
   const row = rows[index];
   const select = (key: string) => {
     setLocalKey(key);
@@ -295,7 +296,7 @@ export function RowFormEditor({
           aria-label={t("form.prev")}
           title={t("form.prev")}
           disabled={index === 0}
-          onClick={() => select(rows[index - 1].key)}
+          onClick={() => select(formKey(rows[index - 1]))}
           className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
         >
           <ChevronLeft className="h-4 w-4" />
@@ -308,7 +309,7 @@ export function RowFormEditor({
           aria-label={t("form.next")}
           title={t("form.next")}
           disabled={index >= rows.length - 1}
-          onClick={() => select(rows[index + 1].key)}
+          onClick={() => select(formKey(rows[index + 1]))}
           className="grid h-7 w-7 place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
         >
           <ChevronRight className="h-4 w-4" />
@@ -319,14 +320,14 @@ export function RowFormEditor({
           <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10.5px] font-medium text-warning">{t("form.modified")}</span>
         )}
         <div className="flex-1" />
-        <Button size="sm" variant="ghost" disabled={!editable} onClick={() => onRowRevert(row.key)}>
+        <Button size="sm" variant="ghost" disabled={!editable || row.editable === false} onClick={() => onRowRevert(row.key)}>
           <Undo2 className="h-3.5 w-3.5" />
           {t("form.revert")}
         </Button>
         <Button
           size="sm"
           variant="ghost"
-          disabled={!editable}
+          disabled={!editable || row.editable === false}
           onClick={() => onRowDelete(row.key)}
           className={cn(!row.deleted && "text-danger hover:bg-danger/10 hover:text-danger")}
         >
@@ -335,7 +336,7 @@ export function RowFormEditor({
         </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
-        <RowFields columns={columns} row={row} editable={editable} onCellEdit={onCellEdit} />
+        <RowFields columns={columns} row={row} editable={editable && row.editable !== false} onCellEdit={onCellEdit} />
       </div>
     </div>
   );
@@ -352,6 +353,12 @@ function RowFields({ columns, row, editable, onCellEdit }: {
   // Width is container-local: the form may sit in a narrow split pane even
   // when the window itself is wide. Start stacked until measurement arrives.
   const stacked = width === 0 || width < 560;
+  // Keep this guard at the callback boundary too: an async child operation or
+  // a stale form instance must not bypass the disabled controls above.
+  const commit = (columnIndex: number, value: unknown) => {
+    if (!editable || row.deleted || row.editable === false) return;
+    onCellEdit(row.key, columnIndex, value);
+  };
   return (
         <div ref={fieldsRef} className="mx-auto max-w-4xl divide-y divide-border/50 px-4 py-2">
           {columns.map((column, i) => {
@@ -359,7 +366,7 @@ function RowFields({ columns, row, editable, onCellEdit }: {
             const isNull = value === null || value === undefined;
             const dirty = row.dirtyCols?.has(i) ?? false;
             return (
-              <div key={`${row.key}:${column.name}`} className={cn("grid gap-2 py-3", stacked ? "grid-cols-1" : "grid-cols-[200px_minmax(0,1fr)] gap-4")}>
+              <div key={`${row.formKey ?? row.key}:${column.name}`} className={cn("grid gap-2 py-3", stacked ? "grid-cols-1" : "grid-cols-[200px_minmax(0,1fr)] gap-4")}>
                 <div className="min-w-0 pt-1">
                   <div className="flex items-center gap-1.5">
                     {column.is_primary_key && <KeyRound className="h-3 w-3 shrink-0 text-warning" />}
@@ -378,7 +385,7 @@ function RowFields({ columns, row, editable, onCellEdit }: {
                       aria-checked={isNull}
                       aria-label={`${column.name} NULL`}
                       disabled={!editable || row.deleted}
-                      onClick={() => onCellEdit(row.key, i, isNull ? emptyValueFor(column) : null)}
+                      onClick={() => commit(i, isNull ? emptyValueFor(column) : null)}
                       className={cn(
                         "mt-2 h-6 rounded-full border px-2.5 font-mono text-[10.5px] transition-colors disabled:opacity-40",
                         isNull ? "border-brand/60 bg-brand/15 text-brand" : "border-border/70 text-muted-foreground hover:text-foreground"
@@ -389,7 +396,7 @@ function RowFields({ columns, row, editable, onCellEdit }: {
                   )}
                 </div>
                 <div className="min-w-0">
-                  <FieldEditor column={column} value={value} editable={editable && !row.deleted} onEdit={(next) => onCellEdit(row.key, i, next)} />
+                  <FieldEditor column={column} value={value} editable={editable && !row.deleted && row.editable !== false} onEdit={(next) => commit(i, next)} />
                 </div>
               </div>
             );

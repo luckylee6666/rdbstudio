@@ -253,7 +253,7 @@ export function QueryEditorView({ tab }: { tab: WorkspaceTab }) {
   };
 
   const connected = useMemo(
-    () => connections.filter((c) => statusMap[c.id] === "connected"),
+    () => connections.filter((c) => statusMap[c.id] === "connected" && c.driver !== "iotdb"),
     [connections, statusMap]
   );
 

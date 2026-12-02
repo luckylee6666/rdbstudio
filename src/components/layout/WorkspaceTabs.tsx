@@ -28,6 +28,7 @@ import {
   OfflineModelView, TableDataView, QueryEditorView, DesignerView, ERView, ExplainView,
   ConnectionToolsView, GlobalSearchView, SyncView, RedisKeyView,
   ServerMonitorView, QueryBuilderView,
+  IoTDBView,
 } from "./workspacePanels";
 
 function tabIcon(kind: TabKind) {
@@ -59,6 +60,8 @@ function tabIcon(kind: TabKind) {
       return Radio;
     case "monitor":
       return Activity;
+    case "iotdb":
+      return Radio;
     default:
       return Terminal;
   }
@@ -226,6 +229,7 @@ export function WorkspaceTabs() {
             initialConnectionId={active.connectionId}
           />
         )}
+        {active?.kind === "iotdb" && <IoTDBView key={active.id} tab={active} />}
       </div>
 
       <ConfirmDialog

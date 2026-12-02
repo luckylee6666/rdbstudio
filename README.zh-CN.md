@@ -15,9 +15,9 @@
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.88+-dea584?logo=rust" alt="Rust" /></a>
 </p>
 
-<p align="center"><strong>现代化跨平台数据库 GUI</strong> — 面向 SQLite、PostgreSQL、MySQL 和 Redis 的 Navicat 风格工作台，基于 Tauri 2 + React + sqlx。</p>
+<p align="center"><strong>现代化跨平台数据库 GUI</strong> — 面向 SQLite、PostgreSQL、MySQL、Redis 和 Apache IoTDB 的数据库工作台，基于 Tauri 2 + React + sqlx。</p>
 
-> 状态：**v0.1.0** — 首个稳定版。macOS（Apple Silicon）和 Windows x64 安装包见 [Releases](https://github.com/luckylee6666/rdbstudio/releases)。
+> 当前发布版为 **v0.3.0**。下列功能包含开发分支的更新。macOS（Apple Silicon）和 Windows x64 安装包见 [Releases](https://github.com/luckylee6666/rdbstudio/releases)。
 
 ## 功能
 
@@ -34,6 +34,10 @@
 - ER 图自动布局
 - CSV 导入（批量多行 INSERT，按行报错）和表导出
 - **整库备份与恢复**：SQLite 用 `VACUUM INTO`，PostgreSQL 用 `pg_dump`/`psql`，MySQL 用 `mysqldump`/`mysql` — 自动探测客户端，密码不进命令行。导出失败或取消时保留旧备份；MySQL 包含函数/过程及事件、以十六进制保存二进制值，并省略全局 GTID 状态，适用于普通数据恢复，不用于初始化复制拓扑。
+
+**Apache IoTDB（树模型）**
+
+选择 Apache IoTDB，填入 DataNode 的主机、原生 RPC 端口（默认 6667）、用户名及密码。展开连接后打开 IoTDB 查询面板，可以浏览数据库、设备、时间序列，或运行单条只读 `SHOW` / `SELECT`。当前仅支持树模型、普通 Thrift RPC；表模型、TLS、写入与结构设计尚未接入。
 
 **Redis**
 - 按类型查看 key（string / hash / list / set / zset / stream / JSON），带 TTL、分页 SCAN

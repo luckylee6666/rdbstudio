@@ -5,6 +5,7 @@ pub mod design;
 pub mod event_tools;
 pub mod exec;
 pub mod io;
+pub mod iotdb;
 pub mod meta;
 pub mod maintenance;
 pub mod native_copy;
@@ -20,6 +21,10 @@ pub mod sync;
 
 use crate::error::{AppError, AppResult};
 use crate::model::{ConnectionConfig, DriverKind};
+
+pub fn relational_only<T>(action: &str) -> AppResult<T> {
+    Err(AppError::msg(format!("{action} requires a relational connection")))
+}
 
 pub fn build_url(cfg: &ConnectionConfig) -> AppResult<String> {
     build_url_with(cfg, None)
@@ -178,6 +183,33 @@ pub fn build_url_with(
             Ok(format!(
                 "{}://{}{}:{}/{}{}",
                 scheme, auth, host, port, db_idx, frag
+            ))
+        }
+        DriverKind::Iotdb => {
+            if !matches!(cfg.ssl_mode.as_deref().map(str::trim), None | Some("") | Some("disable")) {
+                return Err(AppError::msg(
+                    "IoTDB native RPC TLS is not configured by this client",
+                ));
+            }
+            let (host, port) = addr_override.unwrap_or_else(|| {
+                (
+                    nonempty(cfg.host.as_deref()).unwrap_or("localhost"),
+                    cfg.port.unwrap_or(6667),
+                )
+            });
+            let host = match host.parse::<std::net::Ipv6Addr>() {
+                Ok(ip) => url::Host::Ipv6(ip),
+                Err(_) => url::Host::parse(host).map_err(|_| AppError::msg("Invalid IoTDB host"))?,
+            };
+            let user = nonempty(cfg.username.as_deref())
+                .ok_or_else(|| AppError::msg("IoTDB requires a username"))?;
+            let password = cfg.password.as_deref().unwrap_or("");
+            Ok(format!(
+                "iotdb://{}:{}@{}:{}/",
+                url_enc(user),
+                url_enc(password),
+                host,
+                port
             ))
         }
     }
@@ -454,6 +486,25 @@ mod tests {
     fn build_url_redis_defaults_no_auth() {
         let c = base_cfg(DriverKind::Redis);
         assert_eq!(build_url(&c).unwrap(), "redis://localhost:6379/0");
+    }
+
+    #[test]
+    fn build_url_iotdb_uses_native_rpc_default_port() {
+        let mut c = base_cfg(DriverKind::Iotdb);
+        c.username = Some("user".into());
+        c.password = Some("example@/".into());
+        assert_eq!(build_url(&c).unwrap(), "iotdb://user:example%40%2F@localhost:6667/");
+        c.host = Some("::1".into());
+        assert!(build_url(&c).unwrap().ends_with("@[::1]:6667/"));
+        c.host = Some("redirect@other.invalid".into());
+        assert!(build_url(&c).is_err());
+    }
+
+    #[test]
+    fn build_url_iotdb_rejects_unimplemented_tls() {
+        let mut c = base_cfg(DriverKind::Iotdb);
+        c.ssl_mode = Some("require".into());
+        assert!(build_url(&c).is_err());
     }
 
     #[test]

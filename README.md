@@ -15,9 +15,9 @@
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.88+-dea584?logo=rust" alt="Rust" /></a>
 </p>
 
-<p align="center"><strong>Modern cross-platform database GUI</strong> — A Navicat-style SQL workbench for SQLite, PostgreSQL, MySQL, and Redis, built with Tauri 2 + React + sqlx.</p>
+<p align="center"><strong>Modern cross-platform database GUI</strong> — A Navicat-style SQL workbench for SQLite, PostgreSQL, MySQL, Redis, and Apache IoTDB, built with Tauri 2 + React + sqlx.</p>
 
-> Version: **v0.3.0**. macOS (Apple Silicon) and Windows x64 installers on the [Releases](https://github.com/luckylee6666/rdbstudio/releases) page.
+> Latest release: **v0.3.0**. The feature list also covers changes on the development branch. macOS (Apple Silicon) and Windows x64 installers on the [Releases](https://github.com/luckylee6666/rdbstudio/releases) page.
 
 ## Features
 
@@ -39,6 +39,10 @@
 - Model-to-DDL preview/export and connected-database metadata import with explicit omission review; see [model scope and limits](docs/offline-models.md)
 - CSV import (batched multi-row INSERTs with per-row error reporting) and table export
 - **Whole-database dump & restore**: SQLite via `VACUUM INTO`, PostgreSQL via `pg_dump`/`psql`, MySQL via `mysqldump`/`mysql` — client binaries auto-discovered, passwords never touch the command line. Failed or cancelled exports preserve existing backups. MySQL includes routines/events and hex-encoded binary values, and omits global GTID state for ordinary data restores (not replication provisioning).
+
+**Apache IoTDB (tree model)**
+
+Choose Apache IoTDB and enter the DataNode host, native RPC port (default 6667), username and password. Expand the connection and open the IoTDB workspace to browse databases, devices and timeseries or run a single read-only `SHOW` or `SELECT`. This driver supports plain Thrift RPC in tree mode. Table mode, TLS, writes and schema design are pending.
 
 **Redis**
 - Type-aware key viewer (string / hash / list / set / zset / stream / JSON) with TTL, paginated SCAN

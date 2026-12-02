@@ -440,7 +440,7 @@ pub async fn import_file(pool: &DbPool, options: &ImportFileOptions) -> AppResul
         DbPool::Sqlite(p) => apply!(p, sqlx::sqlite::SqliteArguments<'_>, data::bind_sqlite),
         DbPool::Postgres(p) => apply!(p, sqlx::postgres::PgArguments, data::bind_pg),
         DbPool::Mysql(p) => apply!(p, sqlx::mysql::MySqlArguments, data::bind_mysql),
-        DbPool::Redis(_) => return Err(AppError::msg("table import is not supported for Redis")),
+        DbPool::Redis(_) | DbPool::Iotdb(_) => return Err(AppError::msg("table import is not supported for this driver")),
     }
     Ok(ImportReport {
         rows_read: edits.len() as u64,

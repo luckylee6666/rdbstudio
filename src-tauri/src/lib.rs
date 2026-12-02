@@ -84,6 +84,7 @@ fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> boo
         commands::connections::connect,
         commands::connections::disconnect,
         commands::connections::connection_status,
+        commands::iotdb::iotdb_query,
         commands::navicat::preview_navicat_connections,
         commands::snippets::list_snippets,
         commands::snippets::save_snippet,

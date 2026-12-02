@@ -179,7 +179,7 @@ pub async fn list(pool: &DbPool, schema: Option<&str>) -> AppResult<SchemaObject
                 ));
             }
         }
-        DbPool::Redis(_) => {
+        DbPool::Redis(_) | DbPool::Iotdb(_) => {
             return Err(AppError::msg("schema objects are not supported for Redis"))
         }
     }
@@ -337,7 +337,7 @@ pub async fn definition(pool: &DbPool, object: &SchemaObject) -> AppResult<Strin
             mysql_show_str(&row, row.columns()[index].name(), index)
                 .ok_or_else(|| AppError::msg("schema object definition is unavailable"))
         }
-        (DbPool::Redis(_), _) => Err(AppError::msg("schema objects are not supported for Redis")),
+        (DbPool::Redis(_) | DbPool::Iotdb(_), _) => Err(AppError::msg("schema objects are not supported for this driver")),
         _ => Err(AppError::msg(
             "unsupported schema object kind for this database",
         )),

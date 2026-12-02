@@ -71,6 +71,11 @@ pub fn statement(
                 "table maintenance is not supported for Redis",
             ))
         }
+        (DriverKind::Iotdb, _) => {
+            return Err(AppError::msg(
+                "table maintenance is not supported for IoTDB",
+            ))
+        }
         (DriverKind::Postgres | DriverKind::Mysql, MaintenanceAction::VacuumDatabase) => {
             return Err(AppError::msg(
                 "database-wide VACUUM is only supported for SQLite",
@@ -141,6 +146,9 @@ pub async fn run(
         }
         DbPool::Redis(_) => Err(AppError::msg(
             "table maintenance is not supported for Redis",
+        )),
+        DbPool::Iotdb(_) => Err(AppError::msg(
+            "table maintenance is not supported for IoTDB",
         )),
     }
 }

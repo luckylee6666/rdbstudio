@@ -347,7 +347,9 @@ pub async fn generate_table_data(
     let mut rows_inserted: u64 = 0;
 
     match pool {
-        DbPool::Redis(_) => return crate::db::redis_ops::unsupported("Test data generator"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) => {
+            return crate::db::relational_only("Test data generator")
+        }
         DbPool::Sqlite(p) => {
             let mut tx = p.begin().await?;
             if opts.truncate_first {
