@@ -9,11 +9,11 @@ import {
 } from "@/components/tools/ToolKit";
 import { useConnections } from "@/store/connections";
 import { useT } from "@/store/i18n";
-import type { ConnectionConfig } from "@/types";
+import { isRelationalDriver, type ConnectionConfig } from "@/types";
 import { ObjectManagerView } from "./ObjectManagerView";
 import { RedisToolsView } from "./RedisToolsView";
 
-const acceptSql = (c: ConnectionConfig) => c.driver !== "redis";
+const acceptSql = (c: ConnectionConfig) => isRelationalDriver(c.driver);
 const acceptRedis = (c: ConnectionConfig) => c.driver === "redis";
 
 export function ConnectionToolsView({ kind, initialConnectionId, initialSchema, objectKind, objectName }: {

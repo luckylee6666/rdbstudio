@@ -15,10 +15,10 @@ import { syncApi } from "@/lib/sync-api";
 import { useConnections } from "@/store/connections";
 import { useI18n } from "@/store/i18n";
 import { useWorkspace } from "@/store/workspace";
-import type { ConnectionConfig, Filter, TreeEntry } from "@/types";
+import { isRelationalDriver, type ConnectionConfig, type Filter, type TreeEntry } from "@/types";
 import type { SearchHit, SearchResult } from "@/types/sync";
 
-const acceptSql = (c: ConnectionConfig) => c.driver !== "redis";
+const acceptSql = (c: ConnectionConfig) => isRelationalDriver(c.driver);
 import { syncText } from "./syncI18n";
 
 export function GlobalSearchView() {

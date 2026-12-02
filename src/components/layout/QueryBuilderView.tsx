@@ -5,7 +5,7 @@ import { compileQuery, emptyGroup, emptyQuery, emptySelect, isUnionSortKey, MAX_
 import { useConnections } from "@/store/connections";
 import { nextQueryTitle, useWorkspace } from "@/store/workspace";
 import { useT } from "@/store/i18n";
-import type { ColumnInfo, TreeEntry, WorkspaceTab } from "@/types";
+import { isRelationalDriver, type ColumnInfo, type TreeEntry, type WorkspaceTab } from "@/types";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { SchemaPicker, ToolCard, ToolSelect } from "@/components/tools/ToolKit";
@@ -27,7 +27,7 @@ export function QueryBuilderView({ tab }: { tab: WorkspaceTab }) {
   const [revision, setRevision] = useState(0);
   const [connectError, setConnectError] = useState("");
   const connectionGeneration = useRef(0);
-  const connection = connections.find(c => c.id === draft.connectionId && c.driver !== "redis");
+  const connection = connections.find(c => c.id === draft.connectionId && isRelationalDriver(c.driver));
   const connected = !!connection && statuses[connection.id] === "connected";
   const design = draft.query;
   const arms = design.unions ?? [];
@@ -106,7 +106,7 @@ export function QueryBuilderView({ tab }: { tab: WorkspaceTab }) {
   const context: ExpressionContext = { sources: query.sources, columns: metadata.key === metadataKey ? metadata.columns : {} };
   const { widths, pending, unknown } = useUnionWidths(design, draft.connectionId, connected, revision);
   const compiled = useMemo(() => {
-    if (!connection || connection.driver === "redis") return { sql: "", error: new QueryBuilderError("connection") };
+    if (!connection || !isRelationalDriver(connection.driver)) return { sql: "", error: new QueryBuilderError("connection") };
     try { return { sql: compileQuery(design, connection.driver, widths), error: null }; }
     catch (error) { return { sql: "", error: error instanceof QueryBuilderError ? error : new QueryBuilderError("expression") }; }
   }, [design, connection, widths]);
@@ -156,7 +156,7 @@ export function QueryBuilderView({ tab }: { tab: WorkspaceTab }) {
               <ToolSelect id={`${tab.id}-connection`} value={draft.connectionId} onChange={e => arms.length || design.sources.length || design.columns.length ? setPendingConnection(e.target.value) : selectConnection(e.target.value)}>
                 <option value="">{t("builder.choose_connection")}</option>
                 {!connection && draft.connectionId && <option value={draft.connectionId}>{t("builder.missing_connection")}</option>}
-                {connections.filter(c => c.driver !== "redis").map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                {connections.filter(c => isRelationalDriver(c.driver)).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </ToolSelect>
             </div>
             <SchemaPicker connectionId={draft.connectionId} value={draft.catalogSchema} onChange={catalogSchema => change({ ...draft, catalogSchema })} label={t("builder.schema")} />

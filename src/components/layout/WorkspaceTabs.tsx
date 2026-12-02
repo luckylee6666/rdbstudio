@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Activity,
+  Braces,
   ArrowRightLeft,
   Plus,
   Radio,
@@ -29,6 +30,7 @@ import {
   ConnectionToolsView, GlobalSearchView, SyncView, RedisKeyView,
   ServerMonitorView, QueryBuilderView,
   IoTDBView,
+  MongoDBView,
 } from "./workspacePanels";
 
 function tabIcon(kind: TabKind) {
@@ -62,6 +64,8 @@ function tabIcon(kind: TabKind) {
       return Activity;
     case "iotdb":
       return Radio;
+    case "mongodb":
+      return Braces;
     default:
       return Terminal;
   }
@@ -230,6 +234,7 @@ export function WorkspaceTabs() {
           />
         )}
         {active?.kind === "iotdb" && <IoTDBView key={active.id} tab={active} />}
+        {active?.kind === "mongodb" && <MongoDBView key={active.id} tab={active} />}
       </div>
 
       <ConfirmDialog

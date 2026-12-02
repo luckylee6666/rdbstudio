@@ -207,7 +207,7 @@ fn index_sql(
                 qualified(driver, schema, table)
             )
         }
-        DriverKind::Redis | DriverKind::Iotdb => return crate::db::relational_only("Index editing"),
+        DriverKind::Redis | DriverKind::Iotdb | DriverKind::Mongodb => return crate::db::relational_only("Index editing"),
     };
     Ok(sql)
 }
@@ -305,7 +305,7 @@ pub async fn apply_index_change(
                     let sql = format!("ALTER TABLE {} DROP INDEX {}, ADD {unique_clause}INDEX {} USING {method} ({columns_sql})", qualified(driver, schema, table), quote_ident(driver, old_name), quote_ident(driver, name));
                     execute_ddl(pool, &sql).await
                 }
-                DbPool::Redis(_) | DbPool::Iotdb(_) => crate::db::relational_only("Index editing"),
+                DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => crate::db::relational_only("Index editing"),
             }
         }
     }
@@ -373,7 +373,7 @@ async fn ensure_index_replace_is_lossless(
                             .is_some()
                 })
         }
-        DbPool::Redis(_) | DbPool::Iotdb(_) => return crate::db::relational_only("Index editing"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => return crate::db::relational_only("Index editing"),
     };
     if unsupported {
         return Err(AppError::msg("this index uses an expression, prefix, or partial predicate that the editor cannot reproduce; refusing a lossy replacement"));
@@ -390,7 +390,7 @@ fn drop_index_sql(driver: DriverKind, schema: Option<&str>, table: &str, name: &
             quote_ident(driver, name),
             qualified(driver, schema, table)
         ),
-        DriverKind::Redis | DriverKind::Iotdb => String::new(),
+        DriverKind::Redis | DriverKind::Iotdb | DriverKind::Mongodb => String::new(),
     }
 }
 
@@ -515,7 +515,7 @@ pub async fn apply_foreign_key_changes(
             replace_named_foreign_keys(pool, driver, schema, table, &current.foreign_keys, keys)
                 .await
         }
-        DbPool::Redis(_) | DbPool::Iotdb(_) => crate::db::relational_only("Foreign-key editing"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => crate::db::relational_only("Foreign-key editing"),
     }
 }
 
@@ -564,7 +564,7 @@ async fn execute_ddl(pool: &DbPool, sql: &str) -> AppResult<()> {
         DbPool::Mysql(p) => {
             sqlx::raw_sql(sql).execute(p).await?;
         }
-        DbPool::Redis(_) | DbPool::Iotdb(_) => return crate::db::relational_only("Schema-object editing"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => return crate::db::relational_only("Schema-object editing"),
     }
     Ok(())
 }
@@ -1229,7 +1229,7 @@ pub async fn list_managed_objects_scoped(
                 ]
             };
         }
-        DbPool::Redis(_) | DbPool::Iotdb(_) => return crate::db::relational_only("Manage database objects"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => return crate::db::relational_only("Manage database objects"),
     }
     Ok(catalog)
 }
@@ -1334,7 +1334,7 @@ pub async fn apply_user(
             }
         }
         DriverKind::Sqlite => return Err(AppError::msg("SQLite does not support database users")),
-        DriverKind::Redis | DriverKind::Iotdb => return crate::db::relational_only("Manage users"),
+        DriverKind::Redis | DriverKind::Iotdb | DriverKind::Mongodb => return crate::db::relational_only("Manage users"),
     };
     execute_ddl(pool, &sql).await
 }
@@ -1454,7 +1454,7 @@ pub async fn apply_grants(
         DriverKind::Sqlite => {
             return Err(AppError::msg("SQLite does not support database privileges"))
         }
-        DriverKind::Redis | DriverKind::Iotdb => return crate::db::relational_only("Manage privileges"),
+        DriverKind::Redis | DriverKind::Iotdb | DriverKind::Mongodb => return crate::db::relational_only("Manage privileges"),
     };
     execute_ddl(pool, &sql).await
 }
@@ -1506,7 +1506,7 @@ pub async fn replace_object_definition(
                 };
             }
         }
-        DbPool::Redis(_) | DbPool::Iotdb(_) => return Err(AppError::msg("SQL objects require a relational database")),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => return Err(AppError::msg("SQL objects require a relational database")),
     }
     Ok(())
 }

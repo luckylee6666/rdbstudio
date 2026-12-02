@@ -15,11 +15,12 @@ import {
 } from "@/components/tools/ToolKit";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { syncApi } from "@/lib/sync-api";
+import { isRelationalDriver } from "@/types";
 import { useConnections } from "@/store/connections";
 import { useI18n } from "@/store/i18n";
 import type { ConnectionConfig, TreeEntry } from "@/types";
 
-const acceptSql = (c: ConnectionConfig) => c.driver !== "redis" && c.driver !== "iotdb";
+const acceptSql = (c: ConnectionConfig) => isRelationalDriver(c.driver);
 const CUSTOM_TABLE = "\u0000custom";
 /** Changes that are reported for review but never block the transfer. */
 const INFO_KINDS = new Set(["not_copied", "foreign_keys_not_copied", "checks_not_copied", "index_not_copied", "target_only_column"]);

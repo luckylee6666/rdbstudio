@@ -77,7 +77,7 @@ export function CommandPalette() {
     }
 
     for (const c of list) {
-      if ((status[c.id] ?? "disconnected") !== "connected" || c.driver === "iotdb") continue;
+      if ((status[c.id] ?? "disconnected") !== "connected" || c.driver === "iotdb" || c.driver === "mongodb") continue;
       out.push({
         id: `new-query:${c.id}`,
         group: "Queries",

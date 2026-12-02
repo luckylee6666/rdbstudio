@@ -83,6 +83,7 @@ pub fn driver_of(pool: &DbPool) -> DriverKind {
         DbPool::Mysql(_) => DriverKind::Mysql,
         DbPool::Redis(_) => DriverKind::Redis,
         DbPool::Iotdb(_) => DriverKind::Iotdb,
+        DbPool::Mongo(_) => DriverKind::Mongodb,
     }
 }
 pub fn setting_query(driver: DriverKind) -> Option<&'static str> {

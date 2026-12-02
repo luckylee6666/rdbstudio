@@ -3,7 +3,7 @@ import { api } from "@/lib/api";
 import { clearSchemaColumns } from "@/lib/schemaCache";
 import { toast } from "@/store/toasts";
 import { translate, useI18n } from "@/store/i18n";
-import type { ConnectionConfig, TreeEntry } from "@/types";
+import { isRelationalDriver, type ConnectionConfig, type TreeEntry } from "@/types";
 
 type ConnStatus = "disconnected" | "connecting" | "connected" | "error";
 
@@ -213,9 +213,8 @@ export const useConnections = create<ConnectionsState>((set, get) => {
         status: { ...get().status, [id]: "connected" },
         versions: { ...get().versions, [id]: s.server_version ?? undefined },
       });
-      // IoTDB exposes a hierarchical time-series namespace, not relational
-      // databases/tables. Its dedicated workspace issues SHOW queries instead.
-      if (get().list.find((c) => c.id === id)?.driver !== "iotdb") {
+      const driver = get().list.find(c => c.id === id)?.driver;
+      if (driver && (driver === "redis" || isRelationalDriver(driver))) {
         await get().loadDatabases(id);
       }
     } catch (e: unknown) {

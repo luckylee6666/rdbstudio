@@ -23,6 +23,7 @@ const DRIVERS: { value: DriverKind; label: string }[] = [
   { value: "mysql", label: "MySQL" },
   { value: "redis", label: "Redis" },
   { value: "iotdb", label: "Apache IoTDB" },
+  { value: "mongodb", label: "MongoDB" },
 ];
 
 const EMPTY: ConnectionConfig = {
@@ -121,11 +122,15 @@ export function ConnectionDialog({
           ? 6379
           : d === "iotdb"
           ? 6667
+          : d === "mongodb"
+          ? 27017
           : c.port,
       // For Redis, the `database` field is the numeric DB index (default 0).
       database:
         d === "iotdb"
           ? ""
+          : d === "mongodb"
+          ? "admin"
           : d === "redis"
           ? c.database && /^\d+$/.test(c.database)
             ? c.database
@@ -133,7 +138,7 @@ export function ConnectionDialog({
           : c.database,
       // Native IoTDB RPC has no TLS configuration in this client. Clear an
       // inherited connection setting instead of saving a hidden invalid value.
-      ssl_mode: d === "iotdb" ? null : c.ssl_mode,
+      ssl_mode: d === "iotdb" ? null : d === "mongodb" ? "disable" : c.ssl_mode,
       read_only: d === "iotdb" ? true : c.read_only,
     }));
   };
@@ -226,6 +231,7 @@ export function ConnectionDialog({
   const isSqlite = cfg.driver === "sqlite";
   const isRedis = cfg.driver === "redis";
   const isIotdb = cfg.driver === "iotdb";
+  const isMongo = cfg.driver === "mongodb";
 
   return (
     <Modal
@@ -347,6 +353,7 @@ export function ConnectionDialog({
                 <Label>
                   {isRedis
                     ? t("conn.dialog.redis.db_index")
+                    : isMongo ? t("mongo.auth_source")
                     : isIotdb ? t("iotdb.connection.database") : t("conn.dialog.database")}
                 </Label>
                 {isRedis ? (
@@ -369,15 +376,15 @@ export function ConnectionDialog({
                 )}
               </div>
               <div className="min-w-0">
-                <Label required={!isRedis}>
+                <Label required={!isRedis && !isMongo}>
                   {isRedis
                     ? t("conn.dialog.redis.acl_user")
-                    : t("conn.dialog.username")}
+                    : isMongo ? t("mongo.username") : t("conn.dialog.username")}
                 </Label>
                 <Input
                   value={cfg.username ?? ""}
                   onChange={(e) => update("username", e.target.value)}
-                  placeholder={isRedis ? "default" : undefined}
+                  placeholder={isRedis ? "default" : isMongo ? t("mongo.username_hint") : undefined}
                 />
                 {isRedis && (
                   <p className="mt-1.5 text-[11px] leading-4 text-muted-foreground/75">
@@ -409,10 +416,10 @@ export function ConnectionDialog({
                   value={cfg.ssl_mode ?? ""}
                   onChange={(e) => update("ssl_mode", e.target.value || null)}
                 >
-                  <option value="">{t("conn.ssl.auto")}</option>
+                  {!isMongo && <option value="">{t("conn.ssl.auto")}</option>}
                   <option value="disable">{t("conn.ssl.disable")}</option>
-                  <option value="require">{t("conn.ssl.require")}</option>
-                  {cfg.driver !== "redis" && (
+                  {!isMongo && <option value="require">{t("conn.ssl.require")}</option>}
+                  {cfg.driver !== "redis" && !isMongo && (
                     <option value="verify-ca">{t("conn.ssl.verify_ca")}</option>
                   )}
                   <option value="verify-full">{t("conn.ssl.verify")}</option>

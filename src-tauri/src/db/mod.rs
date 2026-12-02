@@ -6,6 +6,7 @@ pub mod event_tools;
 pub mod exec;
 pub mod io;
 pub mod iotdb;
+pub mod mongodb;
 pub mod meta;
 pub mod maintenance;
 pub mod native_copy;
@@ -210,6 +211,45 @@ pub fn build_url_with(
                 url_enc(password),
                 host,
                 port
+            ))
+        }
+        DriverKind::Mongodb => {
+            let (host, port) = addr_override.unwrap_or_else(|| {
+                (
+                    nonempty(cfg.host.as_deref()).unwrap_or("localhost"),
+                    cfg.port.unwrap_or(27017),
+                )
+            });
+            if host.contains([',', '%']) {
+                return Err(AppError::msg("Enter a single MongoDB host"));
+            }
+            // Parsing and re-rendering permits one hostname/IP only; an input
+            // containing URI delimiters cannot inject extra seeds or options.
+            let host = match host.parse::<std::net::Ipv6Addr>() {
+                Ok(ip) => url::Host::Ipv6(ip),
+                Err(_) => url::Host::parse(host)
+                    .map_err(|_| AppError::msg("Invalid MongoDB host"))?,
+            };
+            let auth_source = nonempty(cfg.database.as_deref()).unwrap_or("admin");
+            let auth = match nonempty(cfg.username.as_deref()) {
+                Some(user) => format!("{}:{}@", url_enc(user), url_enc(cfg.password.as_deref().unwrap_or(""))),
+                None if cfg.password.as_deref().is_some_and(|pw| !pw.is_empty()) => {
+                    return Err(AppError::msg("MongoDB password requires a username"));
+                }
+                None => String::new(),
+            };
+            let tls = match cfg.ssl_mode.as_deref().map(str::trim) {
+                None | Some("") | Some("disable") => "",
+                Some("verify-full") | Some("verify_full") => "&tls=true",
+                _ => {
+                    return Err(AppError::msg(
+                        "MongoDB supports only TLS verify-full or disable in this client",
+                    ));
+                }
+            };
+            Ok(format!(
+                "mongodb://{auth}{host}:{port}/?authSource={}{}",
+                url_enc(auth_source), tls
             ))
         }
     }
@@ -486,6 +526,34 @@ mod tests {
     fn build_url_redis_defaults_no_auth() {
         let c = base_cfg(DriverKind::Redis);
         assert_eq!(build_url(&c).unwrap(), "redis://localhost:6379/0");
+    }
+
+    #[test]
+    fn mongodb_accepts_one_endpoint_and_encodes_scram_options() {
+        let mut c = base_cfg(DriverKind::Mongodb);
+        assert_eq!(build_url(&c).unwrap(), "mongodb://localhost:27017/?authSource=admin");
+        c.host = Some("::1".into());
+        c.username = Some("u@db".into());
+        c.password = Some("example#".into());
+        c.database = Some("auth source".into());
+        c.ssl_mode = Some("verify-full".into());
+        assert_eq!(build_url(&c).unwrap(), "mongodb://u%40db:example%23@[::1]:27017/?authSource=auth%20source&tls=true");
+        for invalid in ["one,two", "one%2Ctwo", "localhost/another", "user@localhost"] {
+            c.host = Some(invalid.into());
+            assert!(build_url(&c).is_err());
+        }
+    }
+
+    #[test]
+    fn mongodb_rejects_incomplete_credentials_and_unsupported_tls() {
+        let mut c = base_cfg(DriverKind::Mongodb);
+        c.password = Some("example".into());
+        assert!(build_url(&c).is_err());
+        c.password = None;
+        for invalid in ["require", "verify-ca", "invalid"] {
+            c.ssl_mode = Some(invalid.into());
+            assert!(build_url(&c).is_err());
+        }
     }
 
     #[test]

@@ -15,7 +15,7 @@
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.88+-dea584?logo=rust" alt="Rust" /></a>
 </p>
 
-<p align="center"><strong>现代化跨平台数据库 GUI</strong> — 面向 SQLite、PostgreSQL、MySQL、Redis 和 Apache IoTDB 的数据库工作台，基于 Tauri 2 + React + sqlx。</p>
+<p align="center"><strong>现代化跨平台数据库 GUI</strong> — 面向 SQLite、PostgreSQL、MySQL、Redis、Apache IoTDB 和 MongoDB 的数据库工作台，基于 Tauri 2 + React + sqlx。</p>
 
 > 当前发布版为 **v0.3.0**。下列功能包含开发分支的更新。macOS（Apple Silicon）和 Windows x64 安装包见 [Releases](https://github.com/luckylee6666/rdbstudio/releases)。
 
@@ -34,6 +34,10 @@
 - ER 图自动布局
 - CSV 导入（批量多行 INSERT，按行报错）和表导出
 - **整库备份与恢复**：SQLite 用 `VACUUM INTO`，PostgreSQL 用 `pg_dump`/`psql`，MySQL 用 `mysqldump`/`mysql` — 自动探测客户端，密码不进命令行。导出失败或取消时保留旧备份；MySQL 包含函数/过程及事件、以十六进制保存二进制值，并省略全局 GTID 状态，适用于普通数据恢复，不用于初始化复制拓扑。
+
+**MongoDB**
+
+新建 MongoDB 连接时填写单个主机和端口（默认 27017）。使用账号认证时填写用户名、密码及认证库（默认 `admin`）。展开连接后打开文档浏览器，可选择数据库和集合，用 Extended JSON 筛选并翻页。可写连接支持新增、替换和删除单条文档；只读连接可浏览和筛选。
 
 **Apache IoTDB（树模型）**
 

@@ -18,7 +18,7 @@ pub async fn execute_query(
     let pool = state
         .get_pool(&id)
         .ok_or_else(|| AppError::msg("not connected"))?;
-    if matches!(pool, crate::db::pool::DbPool::Iotdb(_)) {
+    if matches!(pool, crate::db::pool::DbPool::Iotdb(_) | crate::db::pool::DbPool::Mongo(_)) {
         return Err(AppError::msg("use iotdb_query for IoTDB read-only queries"));
     }
 
@@ -134,7 +134,7 @@ pub async fn execute_script(
     atomic: bool,
     source_script: Option<bool>,
 ) -> AppResult<ScriptOutcome> {
-    if matches!(state.get_pool(&id), Some(crate::db::pool::DbPool::Iotdb(_))) {
+    if matches!(state.get_pool(&id), Some(crate::db::pool::DbPool::Iotdb(_) | crate::db::pool::DbPool::Mongo(_))) {
         return Err(AppError::msg("IoTDB only supports one read-only query through iotdb_query"));
     }
     if source_script.unwrap_or(false) {

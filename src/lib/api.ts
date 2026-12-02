@@ -44,6 +44,7 @@ export interface QueryResult {
   /** SELECT produced more rows than the backend cap; the tail was dropped. */
   truncated: boolean;
 }
+export interface MongoFindResult { documents: string[]; has_more: boolean }
 
 export interface ParameterSetSummary { index: number; first_result: number; result_count: number; statements: number; affected: number }
 export type ParameterBatchOutcome = ScriptOutcome & { sets: ParameterSetSummary[]; failed_set: number | null };
@@ -158,6 +159,12 @@ export const api = {
   /** IoTDB's native RPC endpoint is deliberately read-only in the desktop UI. */
   iotdbQuery: (id: string, sql: string) =>
     invoke<QueryResult>("iotdb_query", { connectionId: id, sql }),
+  mongodbListCollections: (id: string, database: string) => invoke<string[]>("mongodb_list_collections", { id, database }),
+  mongodbFind: (id: string, database: string, collection: string, filter: string, skip: number, limit: number) =>
+    invoke<MongoFindResult>("mongodb_find", { id, database, collection, filter, skip, limit }),
+  mongodbInsert: (id: string, database: string, collection: string, document: string) => invoke<void>("mongodb_insert", { id, database, collection, document }),
+  mongodbReplace: (id: string, database: string, collection: string, original: string, document: string) => invoke<void>("mongodb_replace", { id, database, collection, original, document }),
+  mongodbDelete: (id: string, database: string, collection: string, original: string) => invoke<void>("mongodb_delete", { id, database, collection, original }),
   queryParameterNames: (id: string, sqls: string[], sessionId: string, queryId: string, sourceScript = false, futureSets = false) =>
     invoke<{ names: string[]; generation: number }>("query_parameter_names", { id, sqls, sessionId, queryId, ...(sourceScript ? { sourceScript: true } : {}), ...(futureSets ? { futureSets: true } : {}) }),
   executeParameterBatch: (id: string, request: { source: string; sets: QueryParameter[][]; sessionId: string; queryId: string; atomic: boolean; generation?: number }) =>

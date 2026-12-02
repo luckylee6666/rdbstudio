@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 iotdb-client-rust = { git = "https://github.com/apache/iotdb-client-rust", rev = "54bfa1fa65c8d80ca9952dd5dcd1e5d16ef9105d" }
+mongodb = { version = "3.3", default-features = false, features = ["bson-2", "compat-3-3-0", "rustls-tls"] }
 percent-encoding = "2"
 fs2 = "0.4.3"
 tauri = { version = "2", features = [] }
@@ -21,7 +22,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 anyhow = "1"

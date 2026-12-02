@@ -7,6 +7,7 @@ const palette: Record<DriverKind, { bg: string; label: string }> = {
   sqlite: { bg: "bg-violet-500/15 text-violet-700 ring-violet-500/30 dark:bg-violet-500/20 dark:text-violet-300 dark:ring-violet-400/30", label: "SL" },
   redis: { bg: "bg-rose-500/15 text-rose-700 ring-rose-500/30 dark:bg-rose-500/20 dark:text-rose-300 dark:ring-rose-400/30", label: "RD" },
   iotdb: { bg: "bg-cyan-500/15 text-cyan-700 ring-cyan-500/30 dark:bg-cyan-500/20 dark:text-cyan-300 dark:ring-cyan-400/30", label: "IO" },
+  mongodb: { bg: "bg-emerald-500/15 text-emerald-700 ring-emerald-500/30 dark:bg-emerald-500/20 dark:text-emerald-300 dark:ring-emerald-400/30", label: "MG" },
 };
 
 export function DriverBadge({

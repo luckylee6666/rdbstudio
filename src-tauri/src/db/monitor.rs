@@ -47,6 +47,9 @@ pub async fn server_monitor_snapshot(pool: &DbPool) -> AppResult<ServerMonitorSn
         DbPool::Iotdb(_) => Err(AppError::msg(
             "server monitoring is not supported for IoTDB",
         )),
+        DbPool::Mongo(_) => Err(AppError::msg(
+            "server monitoring is not supported for MongoDB",
+        )),
         DbPool::Sqlite(p) => snapshot_sqlite(p, server_version).await,
     }
 }
@@ -108,6 +111,9 @@ pub async fn kill_server_process(
         }
         DbPool::Iotdb(_) => Err(AppError::msg(
             "server process control is not supported for IoTDB",
+        )),
+        DbPool::Mongo(_) => Err(AppError::msg(
+            "server process control is not supported for MongoDB",
         )),
         DbPool::Sqlite(_) => Err(AppError::msg(
             "SQLite is an embedded file database and has no remote server sessions to terminate",

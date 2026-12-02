@@ -13,5 +13,6 @@ export const RedisKeyView = asyncPanel(() => import("./RedisKeyView").then(m => 
 export const ServerMonitorView = asyncPanel(() => import("./ServerMonitorView").then(m => m.ServerMonitorView));
 export const QueryBuilderView = asyncPanel(() => import("./QueryBuilderView").then(m => m.QueryBuilderView));
 export const IoTDBView = asyncPanel(() => import("./IoTDBView").then(m => m.IoTDBView));
+export const MongoDBView = asyncPanel(() => import("./MongoDBView").then(m => m.MongoDBView));
 
 export const OfflineModelView = asyncPanel(() => import("./OfflineModelView").then(m => m.OfflineModelView));

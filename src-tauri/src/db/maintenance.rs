@@ -71,7 +71,7 @@ pub fn statement(
                 "table maintenance is not supported for Redis",
             ))
         }
-        (DriverKind::Iotdb, _) => {
+        (DriverKind::Iotdb | DriverKind::Mongodb, _) => {
             return Err(AppError::msg(
                 "table maintenance is not supported for IoTDB",
             ))
@@ -147,7 +147,7 @@ pub async fn run(
         DbPool::Redis(_) => Err(AppError::msg(
             "table maintenance is not supported for Redis",
         )),
-        DbPool::Iotdb(_) => Err(AppError::msg(
+        DbPool::Iotdb(_) | DbPool::Mongo(_) => Err(AppError::msg(
             "table maintenance is not supported for IoTDB",
         )),
     }

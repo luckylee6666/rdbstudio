@@ -170,7 +170,7 @@ pub async fn inspect(pool: &DbPool, tables: &[SourceTable]) -> AppResult<Preview
             tx.rollback().await?;
             "mysql"
         }
-        DbPool::Redis(_) | DbPool::Iotdb(_) => return Err(fail("driver")),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => return Err(fail("driver")),
     };
     project(dialect, sources)
 }

@@ -6,6 +6,7 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- 新增 MongoDB 文档浏览器，可按库和集合筛选、分页，并新增、替换或删除单条文档。
 - 新增 Apache IoTDB 树模型原生连接、数据库与时间序列浏览，以及只读 SQL 查询。
 - 查询构建器支持导入和编辑 UNION、UNION ALL 复合查询，统一设置合并结果的排序与分页。
 - 可视化查询支持导入、编辑和生成命名参数，分页参数交回 SQL 编辑器时自动预选整数类型。

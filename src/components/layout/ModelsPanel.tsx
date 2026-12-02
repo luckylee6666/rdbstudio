@@ -1,3 +1,4 @@
+import { isRelationalDriver } from "@/types";
 import { useEffect } from "react";
 import { Workflow, Plus, Database, Loader2 } from "lucide-react";
 import { useWorkspace } from "@/store/workspace";
@@ -19,7 +20,7 @@ export function ModelsPanel() {
 
   const erTabs = tabs.filter((x) => x.kind === "er");
   const connected = connections.filter(
-    (c) => (status[c.id] ?? "disconnected") === "connected" && c.driver !== "iotdb"
+    (c) => (status[c.id] ?? "disconnected") === "connected" && isRelationalDriver(c.driver)
   );
 
   useEffect(() => {

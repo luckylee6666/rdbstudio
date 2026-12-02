@@ -1,7 +1,10 @@
 import type { BuilderDraft } from "@/lib/queryBuilder";
 import type { ParameterDefault } from "@/lib/queryParameters";
 
-export type DriverKind = "sqlite" | "postgres" | "mysql" | "redis" | "iotdb";
+export type DriverKind = "sqlite" | "postgres" | "mysql" | "redis" | "iotdb" | "mongodb";
+export function isRelationalDriver(driver: DriverKind): driver is "sqlite" | "postgres" | "mysql" {
+  return driver === "sqlite" || driver === "postgres" || driver === "mysql";
+}
 
 export interface ConnectionConfig {
   id: string;
@@ -353,7 +356,8 @@ export type TabKind =
   | "objects"
   | "redis-tools"
   | "monitor"
-  | "iotdb";
+  | "iotdb"
+  | "mongodb";
 
 export interface WorkspaceTab {
   id: string;

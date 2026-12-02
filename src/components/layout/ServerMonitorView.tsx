@@ -16,6 +16,7 @@ import { Select, Input } from "@/components/ui/Field";
 import { Button } from "@/components/ui/Button";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { toast } from "@/store/toasts";
+import { isRelationalDriver } from "@/types";
 import { useT } from "@/store/i18n";
 import { cn } from "@/lib/cn";
 
@@ -24,9 +25,10 @@ export function ServerMonitorView({
 }: {
   initialConnectionId?: string;
 }) {
-  const { list, status } = useConnections();
+  const { list: profiles, status } = useConnections();
+  const list = useMemo(() => profiles.filter(c => isRelationalDriver(c.driver) || c.driver === "redis"), [profiles]);
   const [connId, setConnId] = useState<string>(() => {
-    if (initialConnectionId) return initialConnectionId;
+    if (list.some(c => c.id === initialConnectionId)) return initialConnectionId!;
     const connected = list.find((c) => status[c.id] === "connected");
     return connected?.id ?? list[0]?.id ?? "";
   });

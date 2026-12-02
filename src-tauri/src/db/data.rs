@@ -367,7 +367,7 @@ pub async fn count(pool: &DbPool, q: &TableQuery) -> AppResult<u64> {
     };
     let sql = format!("SELECT count(*) FROM {}{}", target, w.sql);
     match pool {
-        DbPool::Redis(_) | DbPool::Iotdb(_) => crate::db::relational_only("Count rows"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => crate::db::relational_only("Count rows"),
         DbPool::Sqlite(p) => {
             let mut q = sqlx::query_scalar::<_, i64>(&sql);
             for v in &w.values {
@@ -407,7 +407,7 @@ async fn run_with_binds(
     binds: &[String],
 ) -> AppResult<AnyRows> {
     match pool {
-        DbPool::Redis(_) | DbPool::Iotdb(_) => crate::db::relational_only("Tabular fetch"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => crate::db::relational_only("Tabular fetch"),
         DbPool::Sqlite(p) => {
             let mut args = sqlx::sqlite::SqliteArguments::default();
             for v in binds {
@@ -810,7 +810,7 @@ async fn apply_edits_internal(pool: &DbPool, batch: &EditBatch, synchronize_sequ
     let types = column_bind_types(pool, batch.schema.as_deref(), &batch.table).await?;
 
     match pool {
-        DbPool::Redis(_) | DbPool::Iotdb(_) => return crate::db::relational_only("Apply edits"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => return crate::db::relational_only("Apply edits"),
         DbPool::Sqlite(p) => {
             let mut tx = p.begin().await?;
             for (idx, e) in batch.edits.iter().enumerate() {

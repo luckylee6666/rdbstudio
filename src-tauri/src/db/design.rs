@@ -78,7 +78,7 @@ pub async fn describe(
         DbPool::Sqlite(p) => describe_sqlite(p, table).await,
         DbPool::Postgres(p) => describe_postgres(p, schema, table).await,
         DbPool::Mysql(p) => describe_mysql_in(p, schema, table).await,
-        DbPool::Redis(_) | DbPool::Iotdb(_) => crate::db::relational_only("Describe table"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => crate::db::relational_only("Describe table"),
     }
 }
 
@@ -88,7 +88,7 @@ pub async fn ddl(
     table: &str,
 ) -> AppResult<String> {
     match pool {
-        DbPool::Redis(_) | DbPool::Iotdb(_) => crate::db::relational_only("Show DDL"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => crate::db::relational_only("Show DDL"),
         DbPool::Sqlite(p) => {
             let sql: Option<String> = sqlx::query_scalar(
                 "SELECT sql FROM sqlite_master WHERE name = ? AND type IN ('table','view')",
@@ -1051,7 +1051,7 @@ pub async fn get_view_definition(
     view: &str,
 ) -> AppResult<String> {
     match pool {
-        DbPool::Redis(_) | DbPool::Iotdb(_) => crate::db::relational_only("Get view definition"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => crate::db::relational_only("Get view definition"),
         DbPool::Sqlite(p) => {
             let sql: Option<String> = sqlx::query_scalar(
                 "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?",
@@ -1158,7 +1158,7 @@ pub fn build_save_view_statements(
                 }
             }
         }
-        DriverKind::Redis | DriverKind::Iotdb => {
+        DriverKind::Redis | DriverKind::Iotdb | DriverKind::Mongodb => {
             return crate::db::relational_only("Save view");
         }
     }

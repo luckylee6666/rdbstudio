@@ -267,6 +267,7 @@ pub async fn apply_statements(
         DbPool::Iotdb(_) => {
             return Err(AppError::msg("Apply ALTER is not supported for IoTDB"));
         }
+        DbPool::Mongo(_) => return crate::db::relational_only("Apply ALTER"),
         DbPool::Sqlite(p) => {
             let mut tx = p.begin().await?;
             for s in statements {

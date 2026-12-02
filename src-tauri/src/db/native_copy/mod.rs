@@ -85,7 +85,7 @@ pub async fn preview(pool: &DbPool, request: &NativeCopyRequest) -> AppResult<Co
         DbPool::Sqlite(pool) => sqlite::preview(pool, request).await,
         DbPool::Postgres(pool) => postgres::preview(pool, request).await,
         DbPool::Mysql(pool) => mysql::preview(pool, request).await,
-        DbPool::Redis(_) | DbPool::Iotdb(_) => Err(AppError::msg("native table copy is not supported")),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => Err(AppError::msg("native table copy is not supported")),
     }
 }
 
@@ -106,6 +106,6 @@ pub async fn execute(
             postgres::execute(pool, request, expected, cancel, progress).await
         }
         DbPool::Mysql(pool) => mysql::execute(pool, request, expected, cancel, progress).await,
-        DbPool::Redis(_) | DbPool::Iotdb(_) => Err(AppError::msg("native table copy is not supported")),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => Err(AppError::msg("native table copy is not supported")),
     }
 }

@@ -716,7 +716,7 @@ pub async fn dump_database(
     let (_io_guard, cancel) = IoOpGuard::begin(&state, operation_id.clone())?;
     progress_start(&state, operation_id.as_deref(), "writing", None, None);
     match cfg.driver {
-        DriverKind::Iotdb => return Err(AppError::msg("IoTDB backup and restore are unsupported")),
+        DriverKind::Iotdb | DriverKind::Mongodb => return Err(AppError::msg("backup and restore are unsupported for this driver")),
         DriverKind::Redis => {
             return Err(AppError::msg(
                 "dump is not supported for Redis (use the server's RDB/AOF persistence)",
@@ -848,7 +848,7 @@ pub async fn restore_database(
     let (_io_guard, cancel) = IoOpGuard::begin(&state, operation_id.clone())?;
     progress_start(&state, operation_id.as_deref(), "reading", None, std::fs::metadata(&src_path).ok().map(|m| m.len()));
     match cfg.driver {
-        DriverKind::Iotdb => return Err(AppError::msg("IoTDB backup and restore are unsupported")),
+        DriverKind::Iotdb | DriverKind::Mongodb => return Err(AppError::msg("backup and restore are unsupported for this driver")),
         DriverKind::Sqlite => {
             // Serialize with SQLite connection tests, connects (including MCP
             // reconnects), disconnects, and deletion. The guard stays held

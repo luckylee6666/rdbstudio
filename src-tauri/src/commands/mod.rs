@@ -4,6 +4,7 @@ pub mod design;
 pub mod dump;
 pub mod io;
 pub mod iotdb;
+pub mod mongodb;
 pub mod mcp;
 pub mod meta;
 pub mod maintenance;

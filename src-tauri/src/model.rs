@@ -8,6 +8,7 @@ pub enum DriverKind {
     Mysql,
     Redis,
     Iotdb,
+    Mongodb,
 }
 
 impl DriverKind {
@@ -22,6 +23,7 @@ impl DriverKind {
             DriverKind::Mysql => Some(3306),
             DriverKind::Redis => Some(6379),
             DriverKind::Iotdb => Some(6667),
+            DriverKind::Mongodb => Some(27017),
         }
     }
 }

@@ -50,12 +50,7 @@ import {
   open as openDialog,
 } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
-import type {
-  ConnectionConfig,
-  DriverKind,
-  NavicatImportPreview,
-  TreeEntry,
-} from "@/types";
+import { isRelationalDriver, type ConnectionConfig, type DriverKind, type NavicatImportPreview, type TreeEntry } from "@/types";
 import { ContextMenu, type MenuEntry } from "@/components/ui/ContextMenu";
 import { api, type DumpReport, type RestoreReport } from "@/lib/api";
 import { toast } from "@/store/toasts";
@@ -816,7 +811,8 @@ function ConnectionBranch({
 
   const supportsCreateDb =
     cfg.driver === "postgres" || cfg.driver === "mysql";
-  const isIotdb = cfg.driver === "iotdb";
+  const relational = isRelationalDriver(cfg.driver);
+  const hasTree = relational || cfg.driver === "redis";
   // Postgres is "one connection, one database" here: the tree lists schemas
   // (pg_namespace), so CREATE DATABASE would succeed but stay invisible.
   // Create a schema instead, which shows up after refreshBranch.
@@ -1064,6 +1060,8 @@ function ConnectionBranch({
                 ? `${cfg.host ?? "?"}:${cfg.port ?? "?"} · db${cfg.database ?? "0"}`
                 : cfg.driver === "iotdb"
                 ? `${cfg.host ?? "?"}:${cfg.port ?? 6667} · IoTDB`
+                : cfg.driver === "mongodb"
+                ? `${cfg.host ?? "?"}:${cfg.port ?? 27017} · MongoDB`
                 : `${cfg.host ?? "?"}${cfg.database ? " · " + cfg.database : ""}`}
             </div>
           </div>
@@ -1104,6 +1102,8 @@ function ConnectionBranch({
           {status === "connected" && (
             <>
               <button
+                disabled={!hasTree}
+                hidden={!hasTree}
                 onClick={(e) => {
                   e.stopPropagation();
                   void refreshBranch(cfg.id);
@@ -1156,12 +1156,12 @@ function ConnectionBranch({
                   {t("conn.remove_from_group")}
                 </MenuItem>
               )}
-              <MenuItem
+              {hasTree && <MenuItem
                 icon={Bot}
                 onClick={() => { setMenuOpen(false); setMcpOpen(true); }}
               >
                 {t("conn.mcp_access")}
-              </MenuItem>
+              </MenuItem>}
               <MenuItem icon={Pencil} onClick={() => { setMenuOpen(false); onEdit(); }}>
                 {t("conn.edit")}
               </MenuItem>
@@ -1186,8 +1186,18 @@ function ConnectionBranch({
           <Terminal className="h-3.5 w-3.5 text-brand" />{t("iotdb.open")}
         </button>
       )}
+      {open && status === "connected" && cfg.driver === "mongodb" && (
+        <button
+          onClick={() => useWorkspace.getState().openTab({
+            id: `mongodb:${cfg.id}`, kind: "mongodb", title: "MongoDB", subtitle: cfg.name, connectionId: cfg.id,
+          })}
+          className="ml-7 flex w-[calc(100%-1.75rem)] items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[12px] text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <Database className="h-3.5 w-3.5 text-brand" />{t("mongo.open")}
+        </button>
+      )}
 
-      {open && status === "connected" && (
+      {open && status === "connected" && hasTree && (
         <div className="ml-5 mt-0.5 border-l border-border/60 pl-1">
           {!branch || branch.loading ? (
             <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] text-muted-foreground">
@@ -1274,7 +1284,7 @@ function ConnectionBranch({
               id: "refresh",
               label: t("common.refresh"),
               icon: RefreshCw,
-              disabled: status !== "connected",
+              disabled: status !== "connected" || !hasTree,
               onClick: () => void refreshBranch(cfg.id),
             },
             {
@@ -1291,10 +1301,10 @@ function ConnectionBranch({
               id: "dump",
               label: t("conn.dump"),
               icon: HardDriveDownload,
-              disabled: cfg.driver === "redis" || isIotdb || ioBusy != null,
+              disabled: !relational || ioBusy != null,
               onClick: () => void doDump(),
             },
-            ...(cfg.driver !== "redis" && !isIotdb ? [{
+            ...(relational ? [{
               id: "open_sql_file", label: t("table_tools.open_sql"), icon: FileUp,
               onClick: () => void openSqlFile(cfg.id).catch((cause) => toast.error(t("table_tools.open_sql_failed"), String(cause))),
             } satisfies MenuEntry] : []),
@@ -1302,16 +1312,17 @@ function ConnectionBranch({
               id: "restore",
               label: t("conn.restore"),
               icon: HardDriveUpload,
-              disabled: cfg.driver === "redis" || isIotdb || ioBusy != null,
+              disabled: !relational || ioBusy != null,
               onClick: () => void pickRestore(),
             },
             {
               id: "mcp",
+              disabled: !hasTree,
               label: t("conn.mcp_access"),
               icon: Bot,
               onClick: () => setMcpOpen(true),
             },
-            ...(!isIotdb ? [{
+            ...(hasTree ? [{
               id: "monitor",
               label: t("tool.monitor.title"),
               icon: Activity,

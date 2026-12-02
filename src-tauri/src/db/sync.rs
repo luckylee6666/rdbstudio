@@ -505,7 +505,7 @@ pub async fn apply_structure(target: &DbPool, plan: &StructurePlan) -> AppResult
                 sqlx::query(statement).execute(pool).await?;
             }
         }
-        DbPool::Redis(_) | DbPool::Iotdb(_) => {
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => {
             return crate::db::relational_only("Structure synchronization")
         }
     }
@@ -704,7 +704,7 @@ async fn table_kind(pool: &DbPool, schema: Option<&str>, table: &str) -> AppResu
         .fetch_optional(p)
         .await
         .map_err(AppError::from),
-        DbPool::Redis(_) | DbPool::Iotdb(_) => crate::db::relational_only("Relational table lookup"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => crate::db::relational_only("Relational table lookup"),
     }
 }
 
@@ -742,7 +742,7 @@ async fn list_table_names(
         .fetch_all(p)
         .await
         .map_err(AppError::from),
-        DbPool::Redis(_) | DbPool::Iotdb(_) => crate::db::relational_only("Relational table listing"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => crate::db::relational_only("Relational table listing"),
     }
 }
 
@@ -1247,7 +1247,7 @@ async fn unmodeled_features(
                 );
             }
         }
-        DbPool::Redis(_) | DbPool::Iotdb(_) => {
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => {
             return crate::db::relational_only("Structure synchronization")
         }
     }
@@ -1535,7 +1535,7 @@ fn target_type(
             },
             DriverKind::Sqlite if src.contains("bigint") => "TEXT".into(),
             DriverKind::Sqlite => "INTEGER".into(),
-            DriverKind::Redis | DriverKind::Iotdb => {
+            DriverKind::Redis | DriverKind::Iotdb | DriverKind::Mongodb => {
                 return Err(AppError::msg(
                     "Synchronization requires a relational target",
                 ))
@@ -1549,7 +1549,7 @@ fn target_type(
             DriverKind::Postgres if col.is_identity => "BIGINT",
             DriverKind::Postgres => "BIGSERIAL",
             DriverKind::Mysql => "BIGINT",
-            DriverKind::Redis | DriverKind::Iotdb => {
+            DriverKind::Redis | DriverKind::Iotdb | DriverKind::Mongodb => {
                 return Err(AppError::msg(
                     "Synchronization requires a relational target",
                 ))
@@ -1606,7 +1606,7 @@ fn target_type(
             DriverKind::Mysql => format!("{}({})", base, len),
             DriverKind::Postgres => format!("{}({})", base, len),
             DriverKind::Sqlite => format!("{}({})", base, len),
-            DriverKind::Redis | DriverKind::Iotdb => {
+            DriverKind::Redis | DriverKind::Iotdb | DriverKind::Mongodb => {
                 return Err(AppError::msg(
                     "Synchronization requires a relational target",
                 ))
@@ -1623,7 +1623,7 @@ fn target_type(
             (DriverKind::Mysql, "time") => "TIME".into(),
             (DriverKind::Mysql, "timestamp_tz") => "TIMESTAMP".into(),
             (DriverKind::Mysql, _) => "DATETIME".into(),
-            (DriverKind::Redis | DriverKind::Iotdb, _) => {
+            (DriverKind::Redis | DriverKind::Iotdb | DriverKind::Mongodb, _) => {
                 return Err(AppError::msg(
                     "Synchronization requires a relational target",
                 ))
@@ -1975,7 +1975,7 @@ impl SnapshotConnection {
                 .await?;
                 Ok(Self::Mysql(conn))
             }
-            DbPool::Redis(_) | DbPool::Iotdb(_) => Err(AppError::msg(
+            DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => Err(AppError::msg(
                 "Synchronization requires a relational database",
             )),
         }
@@ -2137,7 +2137,7 @@ pub async fn search(pool: &DbPool, request: &SearchRequest) -> AppResult<SearchR
                 (DriverKind::Mysql, false) => format!("{} LIKE ? ESCAPE '!'", cast),
                 (DriverKind::Sqlite, true) => format!("INSTR({}, ?) > 0", cast),
                 (DriverKind::Sqlite, false) => format!("{} LIKE ? ESCAPE '!'", cast),
-                (DriverKind::Redis | DriverKind::Iotdb, _) => {
+                (DriverKind::Redis | DriverKind::Iotdb | DriverKind::Mongodb, _) => {
                     unreachable!("Non-relational search is rejected above")
                 }
             };

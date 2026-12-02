@@ -15,7 +15,7 @@
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.88+-dea584?logo=rust" alt="Rust" /></a>
 </p>
 
-<p align="center"><strong>Modern cross-platform database GUI</strong> — A Navicat-style SQL workbench for SQLite, PostgreSQL, MySQL, Redis, and Apache IoTDB, built with Tauri 2 + React + sqlx.</p>
+<p align="center"><strong>Modern cross-platform database GUI</strong> — A Navicat-style SQL workbench for SQLite, PostgreSQL, MySQL, Redis, Apache IoTDB, and MongoDB, built with Tauri 2 + React + sqlx.</p>
 
 > Latest release: **v0.3.0**. The feature list also covers changes on the development branch. macOS (Apple Silicon) and Windows x64 installers on the [Releases](https://github.com/luckylee6666/rdbstudio/releases) page.
 
@@ -39,6 +39,10 @@
 - Model-to-DDL preview/export and connected-database metadata import with explicit omission review; see [model scope and limits](docs/offline-models.md)
 - CSV import (batched multi-row INSERTs with per-row error reporting) and table export
 - **Whole-database dump & restore**: SQLite via `VACUUM INTO`, PostgreSQL via `pg_dump`/`psql`, MySQL via `mysqldump`/`mysql` — client binaries auto-discovered, passwords never touch the command line. Failed or cancelled exports preserve existing backups. MySQL includes routines/events and hex-encoded binary values, and omits global GTID state for ordinary data restores (not replication provisioning).
+
+**MongoDB**
+
+Choose MongoDB and enter a single server host and port (default 27017). For authenticated connections enter a username, password, and authentication database (default `admin`). Open the document browser to select a database and collection, filter with Extended JSON, or page through results. Writable connections support inserting, replacing, and deleting individual documents. A read-only connection can browse and filter.
 
 **Apache IoTDB (tree model)**
 

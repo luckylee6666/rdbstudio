@@ -8,10 +8,11 @@ import { useT } from "@/store/i18n";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { modelControl } from "./ModelEditors";
+import { isRelationalDriver } from "@/types";
 
 export function ModelReverseDialog({ visible, busy, saveError, onSave, onClose }: { visible: boolean; busy: boolean; saveError: string | null; onSave: (name: string, model: OfflineModel) => Promise<boolean>; onClose: () => void }) {
   const t = useT(), connections = useConnections(s => s.list), statuses = useConnections(s => s.status);
-  const targets = connections.filter(c => c.driver !== "redis" && statuses[c.id] === "connected");
+  const targets = connections.filter(c => isRelationalDriver(c.driver) && statuses[c.id] === "connected");
   const [connectionId, setConnectionId] = useState(""), [schemas, setSchemas] = useState<string[]>([]), [schema, setSchema] = useState("");
   const [tables, setTables] = useState<ModelSourceTable[]>([]), [selected, setSelected] = useState<ModelSourceTable[]>([]), [search, setSearch] = useState("");
   const [catalogLoading, setCatalogLoading] = useState(false), [tablesLoading, setTablesLoading] = useState(false), [readingPreview, setReadingPreview] = useState(false);

@@ -1,4 +1,5 @@
 use crate::db::iotdb::IotdbHandle;
+use crate::db::mongodb::MongoHandle;
 use crate::error::AppResult;
 use crate::model::DriverKind;
 use parking_lot::Mutex;
@@ -38,6 +39,7 @@ pub enum DbPool {
     Mysql(MySqlPool),
     Redis(RedisHandle),
     Iotdb(IotdbHandle),
+    Mongo(MongoHandle),
 }
 
 impl DbPool {
@@ -48,6 +50,7 @@ impl DbPool {
             Self::Mysql(_) => DriverKind::Mysql,
             Self::Redis(_) => DriverKind::Redis,
             Self::Iotdb(_) => DriverKind::Iotdb,
+            Self::Mongo(_) => DriverKind::Mongodb,
         }
     }
 
@@ -95,6 +98,7 @@ impl DbPool {
                 Ok(Self::Redis(RedisHandle::new(mgr, redis_db_index(url))))
             }
             DriverKind::Iotdb => Ok(Self::Iotdb(IotdbHandle::connect(url).await?)),
+            DriverKind::Mongodb => Ok(Self::Mongo(MongoHandle::connect(url).await?)),
         }
     }
 
@@ -106,6 +110,7 @@ impl DbPool {
             // ConnectionManager has no explicit close; dropping is enough.
             Self::Redis(_) => {}
             Self::Iotdb(handle) => handle.close().await,
+            Self::Mongo(handle) => handle.close().await,
         }
     }
 }

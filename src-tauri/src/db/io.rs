@@ -632,7 +632,7 @@ pub async fn import_csv(
     let mut errors: Vec<String> = Vec::new();
 
     match pool {
-        DbPool::Redis(_) | DbPool::Iotdb(_) => return crate::db::relational_only("Import CSV"),
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => return crate::db::relational_only("Import CSV"),
         DbPool::Sqlite(p) => {
             let mut tx = p.begin().await?;
             if matches!(opts.mode, ImportMode::TruncateInsert) {
@@ -827,7 +827,7 @@ fn clear_table_sql(driver: DriverKind, target: &str) -> String {
         // SQLite has no TRUNCATE. MySQL's TRUNCATE is DDL and implicitly
         // commits, so DELETE is required to preserve import rollback safety.
         DriverKind::Sqlite | DriverKind::Mysql => format!("DELETE FROM {}", target),
-        DriverKind::Redis | DriverKind::Iotdb => String::new(),
+        DriverKind::Redis | DriverKind::Iotdb | DriverKind::Mongodb => String::new(),
     }
 }
 
