@@ -1,40 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="rdbstudio">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1254 1254" role="img" aria-labelledby="title">
+  <title id="title">rdbstudio · 水獭与玉石</title>
   <defs>
-    <path id="squircle" d="M512 0C327.7 0 235.6 0 136.4 42.6C93.8 62.5 62.5 93.8 42.6 136.4C0 235.6 0 327.7 0 512C0 696.3 0 788.4 42.6 887.6C62.5 930.2 93.8 961.5 136.4 981.4C235.6 1024 327.7 1024 512 1024C696.3 1024 788.4 1024 887.6 981.4C930.2 961.5 961.5 930.2 981.4 887.6C1024 788.4 1024 696.3 1024 512C1024 327.7 1024 235.6 981.4 136.4C961.5 93.8 930.2 62.5 887.6 42.6C788.4 0 696.3 0 512 0Z"/>
-    <clipPath id="clip">
-      <use href="#squircle"/>
-    </clipPath>
-    <linearGradient id="bg" x1="160" y1="40" x2="880" y2="980" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#3a5a82"/>
-      <stop offset="0.42" stop-color="#1a3354"/>
-      <stop offset="1" stop-color="#0a1220"/>
+    <linearGradient id="tile" x2=".8" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#102f3a"/><stop offset="1" stop-color="#092632"/>
     </linearGradient>
-    <radialGradient id="sheen" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(380 160) rotate(68) scale(640 520)">
-      <stop offset="0" stop-color="#7aa0cc" stop-opacity="0.38"/>
-      <stop offset="0.55" stop-color="#1d3555" stop-opacity="0.08"/>
-      <stop offset="1" stop-color="#0a1220" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="glyph" x1="300" y1="200" x2="720" y2="820" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#d5e4f4"/>
+    <linearGradient id="coat" x1="0" y1="0" x2=".9" y2="1">
+      <stop stop-color="#9bc9b6"/><stop offset="1" stop-color="#80ae9f"/>
     </linearGradient>
-    <linearGradient id="node" x1="680" y1="300" x2="800" y2="430" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#5ff0de"/>
-      <stop offset="1" stop-color="#2dd4bf"/>
+    <linearGradient id="cream" x1="0" y1="0" x2=".7" y2="1">
+      <stop stop-color="#f5e5c4"/><stop offset="1" stop-color="#fff3dc"/>
     </linearGradient>
   </defs>
-
-  <use href="#squircle" fill="url(#bg)"/>
-  <g clip-path="url(#clip)">
-    <rect width="1024" height="1024" fill="url(#sheen)"/>
-  </g>
-
-  <!-- Geometric lowercase r: one stem + one shoulder. Reads at 16px. -->
-  <path
-    fill="url(#glyph)"
-    d="M318 220c0-36.5 29.5-66 66-66h18v176c18-86 92-138 198-138
-       92 0 160 46 192 114a58 58 0 1 1-100 58c-18-34-56-62-100-62
-       -82 0-122 54-122 54v400c0 36.5-29.5 66-66 66s-66-29.5-66-66V220z"
-  />
-  <circle cx="754" cy="368" r="58" fill="url(#node)"/>
+  <!-- The transparent inset is part of the desktop icon's optical sizing. -->
+  <path fill="url(#tile)" d="M302 85H952C1090 85 1170 164 1170 302V952C1170 1090 1090 1169 952 1169H302C164 1169 84 1090 84 952V302C84 164 164 85 302 85Z"/>
+  <!-- A continuous sweep from the tail tip to the crown of the head. -->
+  <path fill="url(#coat)" d="M458 1082C276 1067 150 928 151 740C151 591 238 467 364 425C397 413 426 410 440 416C445 418 444 421 439 424C332 484 285 560 287 658C289 741 317 813 376 864C378 794 400 733 438 681L496 613C528 574 543 537 546 479C547 425 540 393 556 334C579 245 655 180 757 180C818 180 867 201 907 235C925 249 951 254 972 257C999 260 1012 281 1004 309C994 348 963 374 924 387C893 397 865 393 836 404C783 421 749 472 761 542C767 579 785 612 801 642C824 637 838 624 856 615C875 604 889 601 902 606C924 613 933 635 925 660C913 704 873 732 819 750C841 842 825 936 763 1002C803 982 841 990 871 1009C892 1022 905 1042 906 1059C907 1065 903 1068 897 1068H754C756 1077 751 1083 744 1083Z"/>
+  <!-- The single uninterrupted light muzzle and neck distinguish the profile. -->
+  <path fill="url(#cream)" d="M800 643C760 642 679 577 647 510C620 455 625 382 658 335C631 329 615 304 624 279C634 251 665 242 695 250C708 253 720 258 730 261C757 233 788 220 830 223C863 225 885 238 912 247C937 255 958 256 975 258C998 262 1008 278 1005 300C1000 343 965 373 924 387C897 397 868 393 838 403C785 419 751 470 760 537C764 575 786 610 800 643Z"/>
+  <path fill="#87b6a5" d="M659 334C640 326 632 312 637 297C643 275 671 267 695 279C702 282 707 286 711 289C689 303 670 318 659 334Z"/>
+  <path fill="url(#cream)" d="M578 686C636 745 726 781 819 750C837 831 832 921 781 985C765 1005 746 1024 726 1040C714 1032 697 1028 678 1028C634 1030 591 1053 567 1082H455C477 1045 514 1015 553 1003C597 989 640 992 677 1009C717 957 713 893 680 846C659 814 626 793 603 760C585 735 574 709 578 686Z"/>
+  <path fill="#0a2935" d="M824 280C824 269 833 260 845 260C857 260 866 269 866 281C866 293 857 301 845 301C833 301 824 292 824 280ZM960 287C960 276 969 270 981 271C995 271 1004 277 1006 286C1007 295 1004 304 1000 311C977 314 961 304 960 287Z"/>
+  <circle cx="853" cy="271" r="5.2" fill="#fff2d7"/>
+  <!-- Three large facets stay legible even at favicon size. -->
+  <path fill="#37d592" d="M857 454Q883 431 907 452L971 512Q997 537 977 561L921 621C903 598 878 599 847 618L797 560Q773 537 797 513Z"/>
+  <path fill="#9af1be" d="M857 454Q873 440 889 444L874 526L790 552Q780 534 797 513Z"/>
+  <path fill="#00b876" d="M790 552L959 502L971 512Q997 537 977 561L921 621C903 598 878 599 847 618L797 560Z"/>
 </svg>

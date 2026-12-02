@@ -59,7 +59,7 @@ export function TitleBar() {
         <img
           src={mark}
           alt=""
-          className="pointer-events-none h-6 w-6 rounded-[7px] shadow-soft"
+          className="pointer-events-none h-6 w-6 shrink-0 object-contain"
         />
         <span className="pointer-events-none font-medium tracking-tight">
           rdbstudio

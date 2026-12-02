@@ -5,6 +5,9 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- 更新应用标识，桌面图标、标题栏和网页图标统一采用抱玉石的水獭侧影。
+
 ### Added
 - 新增 MongoDB 文档浏览器，可按库和集合筛选、分页，并新增、替换或删除单条文档。
 - 新增 Apache IoTDB 树模型原生连接、数据库与时间序列浏览，以及只读 SQL 查询。

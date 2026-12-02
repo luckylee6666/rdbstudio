@@ -1,7 +1,14 @@
 # rdbstudio Logo 重设计需求
 
-> 用途：交给设计 AI（Codex / Claude / Midjourney 等）作为 self-contained 设计简报。
-> 读这份文档应当能完成全部交付物，不需要追问。
+## 当前标识
+
+2026-12-02 定稿。侧身水獭用尾巴和前爪围出轮廓，怀中的青绿切面玉石沿用上一版的品牌色。深海蓝底和米白色嘴部让水獭在小尺寸下仍然清楚。
+
+- [可编辑矢量原稿](../../src-tauri/icons/icon.svg)
+- [1024 px 透明 PNG](../../src-tauri/app-icon.png)
+- [深浅色 Dock 对照](rdbstudio-logo-dock-preview.png) · [16、32、64 px 实际尺寸](rdbstudio-logo-32x32-preview.png)
+
+以下保留早期设计简报，记录当时的探索方向。
 
 ## 项目背景
 
