@@ -81,7 +81,12 @@ export function ConnectionDialog({
     if (!open) return;
     setResult(null);
     if (initial) {
-      setCfg({ ...EMPTY, ...initial, password: "" });
+      setCfg({
+        ...EMPTY,
+        ...initial,
+        ssh: initial.driver === "sqlite" ? null : initial.ssh ?? null,
+        password: "",
+      });
     } else {
       setCfg(EMPTY);
     }
@@ -140,6 +145,8 @@ export function ConnectionDialog({
       // inherited connection setting instead of saving a hidden invalid value.
       ssl_mode: d === "iotdb" ? null : d === "mongodb" ? "disable" : c.ssl_mode,
       read_only: d === "iotdb" ? true : c.read_only,
+      // SQLite opens a local file and cannot route through an SSH tunnel.
+      ssh: d === "sqlite" ? null : c.ssh,
     }));
   };
 
@@ -196,12 +203,22 @@ export function ConnectionDialog({
     if (typeof picked === "string") updateSsh({ key_path: picked });
   };
 
+  const normalizeConfigForDriver = (c: ConnectionConfig): ConnectionConfig => {
+    if (c.driver === "sqlite") {
+      return { ...c, ssh: null };
+    }
+    if (c.driver === "iotdb") {
+      return { ...c, database: null, ssl_mode: null, read_only: true };
+    }
+    return c;
+  };
+
   const onTest = async () => {
     const attempt = ++testAttemptRef.current;
     setTesting(true);
     setResult(null);
     try {
-      const v = await api.testConnection(cfg);
+      const v = await api.testConnection(normalizeConfigForDriver(cfg));
       if (testAttemptRef.current !== attempt) return;
       setResult({ ok: true, msg: v });
     } catch (e) {
@@ -216,10 +233,10 @@ export function ConnectionDialog({
     invalidateTest();
     setSaving(true);
     try {
-      // An existing connection may predate the IoTDB driver and carry fields
-      // hidden by this form. Never preserve a TLS/database value that native
-      // RPC cannot use.
-      await save(cfg.driver === "iotdb" ? { ...cfg, database: null, ssl_mode: null, read_only: true } : cfg);
+      // An existing connection may carry hidden driver-specific fields (e.g.
+      // TLS/database on IoTDB, or an SSH tunnel on SQLite). Strip them before
+      // persisting.
+      await save(normalizeConfigForDriver(cfg));
       onClose();
     } catch (e) {
       setResult({ ok: false, msg: String(e) });
@@ -407,24 +424,31 @@ export function ConnectionDialog({
           </>
         )}
 
-        {!isSqlite && !isIotdb && (
+        {!isSqlite && (
           <div className="space-y-3 rounded-lg border border-border/70 bg-surface-muted/20 p-3.5">
-            <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2">
-              <div className="min-w-0">
-                <Label>{t("conn.dialog.ssl")}</Label>
-                <Select
-                  value={cfg.ssl_mode ?? ""}
-                  onChange={(e) => update("ssl_mode", e.target.value || null)}
-                >
-                  {!isMongo && <option value="">{t("conn.ssl.auto")}</option>}
-                  <option value="disable">{t("conn.ssl.disable")}</option>
-                  {!isMongo && <option value="require">{t("conn.ssl.require")}</option>}
-                  {cfg.driver !== "redis" && !isMongo && (
-                    <option value="verify-ca">{t("conn.ssl.verify_ca")}</option>
-                  )}
-                  <option value="verify-full">{t("conn.ssl.verify")}</option>
-                </Select>
-              </div>
+            <div
+              className={cn(
+                "grid grid-cols-1 items-end gap-3",
+                !isIotdb && "sm:grid-cols-2"
+              )}
+            >
+              {!isIotdb && (
+                <div className="min-w-0">
+                  <Label>{t("conn.dialog.ssl")}</Label>
+                  <Select
+                    value={cfg.ssl_mode ?? ""}
+                    onChange={(e) => update("ssl_mode", e.target.value || null)}
+                  >
+                    {!isMongo && <option value="">{t("conn.ssl.auto")}</option>}
+                    <option value="disable">{t("conn.ssl.disable")}</option>
+                    {!isMongo && <option value="require">{t("conn.ssl.require")}</option>}
+                    {cfg.driver !== "redis" && !isMongo && (
+                      <option value="verify-ca">{t("conn.ssl.verify_ca")}</option>
+                    )}
+                    <option value="verify-full">{t("conn.ssl.verify")}</option>
+                  </Select>
+                </div>
+              )}
 
               <label className="flex h-9 cursor-pointer items-center gap-2 rounded-md border border-border/70 bg-surface px-3 text-[12.5px] transition-colors hover:bg-accent/50">
                 <input

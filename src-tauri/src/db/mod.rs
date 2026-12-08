@@ -75,9 +75,14 @@ pub fn build_url_with(
 ) -> AppResult<String> {
     let ssl = ssl_mode_of(cfg);
     if addr_override.is_some() && ssl == Some(SslMode::VerifyFull) {
-        return Err(AppError::msg(
-            "verify-full TLS cannot be used through an SSH tunnel because the client connects to localhost; choose require explicitly or connect directly",
-        ));
+        let alternative = if cfg.driver == DriverKind::Mongodb {
+            "disable"
+        } else {
+            "require"
+        };
+        return Err(AppError::msg(format!(
+            "verify-full TLS cannot be used through an SSH tunnel because the client connects to localhost; choose {alternative} explicitly or connect directly"
+        )));
     }
     match cfg.driver {
         DriverKind::Sqlite => {
@@ -562,10 +567,30 @@ mod tests {
         c.username = Some("user".into());
         c.password = Some("example@/".into());
         assert_eq!(build_url(&c).unwrap(), "iotdb://user:example%40%2F@localhost:6667/");
+        assert_eq!(
+            build_url_with(&c, Some(("127.0.0.1", 45667))).unwrap(),
+            "iotdb://user:example%40%2F@127.0.0.1:45667/"
+        );
         c.host = Some("::1".into());
         assert!(build_url(&c).unwrap().ends_with("@[::1]:6667/"));
         c.host = Some("redirect@other.invalid".into());
         assert!(build_url(&c).is_err());
+    }
+
+    #[test]
+    fn build_url_mongodb_supports_tunnel_override_and_rejects_verify_full_over_tunnel() {
+        let mut c = base_cfg(DriverKind::Mongodb);
+        c.host = Some("mongo.internal".into());
+        c.port = Some(27017);
+        c.database = Some("admin".into());
+        c.ssl_mode = Some("disable".into());
+        assert_eq!(
+            build_url_with(&c, Some(("127.0.0.1", 47017))).unwrap(),
+            "mongodb://127.0.0.1:47017/?authSource=admin"
+        );
+        c.ssl_mode = Some("verify-full".into());
+        let err = build_url_with(&c, Some(("127.0.0.1", 47017))).unwrap_err();
+        assert!(err.to_string().contains("choose disable explicitly"));
     }
 
     #[test]

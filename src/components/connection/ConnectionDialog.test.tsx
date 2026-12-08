@@ -219,4 +219,113 @@ describe("ConnectionDialog", () => {
       expect(screen.queryByText("Redis 7.2.0")).not.toBeInTheDocument();
     });
   });
+
+  it("allows SSH tunneling for IoTDB without exposing TLS and normalizes on test and save", async () => {
+    const testSpy = vi.spyOn(api, "testConnection").mockResolvedValue("IoTDB 1.3");
+    const saveSpy = vi.fn().mockResolvedValue({});
+    useConnections.setState({ save: saveSpy as never });
+    const onClose = vi.fn();
+
+    render(<ConnectionDialog open initial={null} onClose={onClose} />);
+    const dialog = screen.getByRole("dialog", { name: "新建连接" });
+    const driver = within(dialog).getByDisplayValue("PostgreSQL");
+
+    fireEvent.change(driver, { target: { value: "iotdb" } });
+
+    expect(within(dialog).queryByText("SSL / TLS")).not.toBeInTheDocument();
+    const sshToggle = within(dialog).getByRole("checkbox", {
+      name: "通过 SSH 隧道连接",
+    });
+    fireEvent.click(sshToggle);
+
+    const sshHost = within(dialog).getByPlaceholderText("bastion.example.com");
+    fireEvent.change(sshHost, { target: { value: "jump.internal" } });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "测试连接" }));
+    await waitFor(() => expect(testSpy).toHaveBeenCalledOnce());
+    expect(testSpy.mock.calls[0][0]).toMatchObject({
+      driver: "iotdb",
+      database: null,
+      ssl_mode: null,
+      read_only: true,
+      ssh: expect.objectContaining({ host: "jump.internal", port: 22 }),
+    });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledOnce());
+    expect(saveSpy.mock.calls[0][0]).toMatchObject({
+      driver: "iotdb",
+      database: null,
+      ssl_mode: null,
+      read_only: true,
+      ssh: expect.objectContaining({ host: "jump.internal", port: 22 }),
+    });
+  });
+
+  it("clears stale SSH config when switching to SQLite while keeping it across network drivers", async () => {
+    const saveSpy = vi.fn().mockResolvedValue({});
+    useConnections.setState({ save: saveSpy as never });
+
+    render(<ConnectionDialog open initial={null} onClose={vi.fn()} />);
+    const dialog = screen.getByRole("dialog", { name: "新建连接" });
+    const driver = within(dialog).getByDisplayValue("PostgreSQL");
+
+    fireEvent.click(
+      within(dialog).getByRole("checkbox", { name: "通过 SSH 隧道连接" })
+    );
+    fireEvent.change(
+      within(dialog).getByPlaceholderText("bastion.example.com"),
+      { target: { value: "bastion.prod" } }
+    );
+
+    // Switching to another network driver keeps SSH settings intact.
+    fireEvent.change(driver, { target: { value: "iotdb" } });
+    expect(
+      within(dialog).getByRole("checkbox", { name: "通过 SSH 隧道连接" })
+    ).toBeChecked();
+    expect(
+      within(dialog).getByPlaceholderText("bastion.example.com")
+    ).toHaveValue("bastion.prod");
+
+    // Switching to SQLite drops SSH settings so they are never hidden or resurrected.
+    fireEvent.change(driver, { target: { value: "sqlite" } });
+    expect(
+      within(dialog).queryByRole("checkbox", { name: "通过 SSH 隧道连接" })
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(saveSpy).toHaveBeenCalledOnce());
+    expect(saveSpy.mock.calls[0][0].ssh).toBeNull();
+
+    fireEvent.change(driver, { target: { value: "postgres" } });
+    expect(
+      within(dialog).getByRole("checkbox", { name: "通过 SSH 隧道连接" })
+    ).not.toBeChecked();
+  });
+
+  it("strips any legacy SSH config when opening a SQLite connection", async () => {
+    const testSpy = vi.spyOn(api, "testConnection").mockResolvedValue("SQLite 3");
+    render(
+      <ConnectionDialog
+        open
+        initial={{
+          id: "legacy-sqlite",
+          name: "Legacy SQLite",
+          driver: "sqlite",
+          file_path: "/tmp/test.db",
+          ssh: {
+            host: "stale.bastion",
+            port: 22,
+            username: "ops",
+            auth: "password",
+          },
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    await waitFor(() => expect(testSpy).toHaveBeenCalledOnce());
+    expect(testSpy.mock.calls[0][0].ssh).toBeNull();
+  });
 });

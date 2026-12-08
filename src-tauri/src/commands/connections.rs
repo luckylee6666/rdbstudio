@@ -72,6 +72,11 @@ fn save_connection_inner(
     if config.id.is_empty() {
         config.id = uuid::Uuid::new_v4().to_string();
     }
+    // SQLite opens a local file and never uses an SSH tunnel; clear any stale
+    // tunnel config carried over when switching a connection's driver.
+    if config.driver == DriverKind::Sqlite {
+        config.ssh = None;
+    }
 
     let mut changes = Vec::new();
     if let Some(password) = config.password.as_deref().filter(|s| !s.is_empty()) {
@@ -131,15 +136,21 @@ fn connection_target_signature(config: &ConnectionConfig) -> serde_json::Value {
 #[tauri::command]
 pub async fn save_connection(
     state: State<'_, AppState>,
-    config: ConnectionConfig,
+    mut config: ConnectionConfig,
 ) -> AppResult<ConnectionConfig> {
     let _file_lifecycle_guard = crate::state::sqlite_file_operation_lock().lock().await;
+    if config.driver == DriverKind::Sqlite {
+        config.ssh = None;
+    }
     let before = state.store.get(&config.id);
     let credentials_changed = config.password.as_deref().is_some_and(|s| !s.is_empty()) || config.ssh.as_ref().and_then(|s| s.password.as_deref()).is_some_and(|s| !s.is_empty());
     let target_changed = before.as_ref().is_some_and(|old| credentials_changed || connection_target_signature(old) != connection_target_signature(&config));
     // Persist secrets first and roll them back if a later keychain or config
     // write fails. A failed Save must never leave a changed config on disk.
     let saved = save_connection_inner(&state.store, config, &OsSecretBackend)?;
+    if before.as_ref().is_some_and(|old| old.ssh.is_some()) && saved.ssh.is_none() {
+        let _ = secret::delete_password(&ssh_secret_id(&saved.id));
+    }
     // An MCP grant authorizes the exact target the user reviewed. Any edit to
     // that connection must require a fresh authorization rather than letting
     // an older token silently inherit a different host/database/identity.
@@ -206,6 +217,7 @@ fn hydrate_secrets_for_test_with_backend(
 #[tauri::command]
 pub async fn test_connection(mut config: ConnectionConfig) -> AppResult<String> {
     let _sqlite_file_guard = if config.driver == DriverKind::Sqlite {
+        config.ssh = None;
         Some(crate::state::sqlite_file_operation_lock().lock().await)
     } else {
         None
@@ -221,7 +233,11 @@ async fn test_connection_inner(config: &ConnectionConfig) -> AppResult<String> {
     // (the secret travels inline on the test request). `_tunnel` holds the
     // forward open; dropping it at scope end tears it down.
     let _tunnel;
-    let url = if let Some(ssh_cfg) = config.ssh.as_ref() {
+    let url = if let Some(ssh_cfg) = config
+        .ssh
+        .as_ref()
+        .filter(|_| config.driver != DriverKind::Sqlite)
+    {
         let (db_host, db_port) = target_addr(config);
         let secret = ssh_cfg.password.as_deref().filter(|s| !s.is_empty());
         let tunnel = ssh::open(ssh_cfg, &db_host, db_port, secret).await?;
@@ -303,7 +319,11 @@ async fn connect_inner(state: &AppState, id: &str) -> AppResult<ConnectionSummar
     // local forwarded endpoint. The tunnel is stored alongside the pool so it
     // lives exactly as long as the connection.
     let mut tunnel: Option<Arc<ssh::Tunnel>> = None;
-    let url = if let Some(ssh_cfg) = cfg.ssh.clone() {
+    let url = if let Some(ssh_cfg) = cfg
+        .ssh
+        .clone()
+        .filter(|_| cfg.driver != DriverKind::Sqlite)
+    {
         let secret = secret::read_password(&ssh_secret_id(id))?;
         let (db_host, db_port) = target_addr(&cfg);
         let t = ssh::open(&ssh_cfg, &db_host, db_port, secret.as_deref()).await?;
@@ -621,5 +641,58 @@ mod tests {
             .remove_pool("restore-race-test")
             .expect("successful connect registers its pool");
         pool.close().await;
+    }
+
+    #[test]
+    fn save_sqlite_connection_clears_stale_ssh_without_writing_ssh_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConnectionStore::load(dir.path()).unwrap();
+        let backend = FakeSecrets::default();
+        let mut cfg = config("sqlite-stale-ssh", "Local DB");
+        cfg.driver = DriverKind::Sqlite;
+        cfg.file_path = Some(dir.path().join("local.db").to_string_lossy().into_owned());
+        cfg.ssh = Some(SshConfig {
+            host: "bastion.example.invalid".into(),
+            port: 22,
+            username: "ops".into(),
+            auth: Some("password".into()),
+            key_path: None,
+            password: Some("ssh-secret".into()),
+        });
+
+        let saved = save_connection_inner(&store, cfg, &backend).unwrap();
+        assert!(saved.ssh.is_none());
+        assert!(store.get("sqlite-stale-ssh").unwrap().ssh.is_none());
+        assert!(backend.values.lock().is_empty());
+        assert!(backend.reads.lock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn connect_sqlite_ignores_legacy_ssh_field_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("legacy-ssh.db");
+        let store = ConnectionStore::load(dir.path()).unwrap();
+        let mut cfg = config("sqlite-legacy-ssh", "Legacy SQLite");
+        cfg.driver = DriverKind::Sqlite;
+        cfg.file_path = Some(database.to_string_lossy().into_owned());
+        cfg.ssh = Some(SshConfig {
+            host: "127.0.0.1".into(),
+            port: 1,
+            username: "nobody".into(),
+            auth: Some("key".into()),
+            key_path: None,
+            password: None,
+        });
+        store.upsert(cfg).unwrap();
+        let state = Arc::new(AppState::new(
+            store,
+            crate::history::HistoryStore::load(dir.path()).unwrap(),
+            crate::store::SnippetStore::load(dir.path()).unwrap(),
+        ));
+
+        let summary = connect_stored(&state, "sqlite-legacy-ssh").await.unwrap();
+        assert!(summary.connected);
+        assert!(state.remove_tunnel("sqlite-legacy-ssh").is_none());
+        state.remove_pool("sqlite-legacy-ssh").unwrap().close().await;
     }
 }

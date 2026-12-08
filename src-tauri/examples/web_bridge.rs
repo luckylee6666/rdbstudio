@@ -6,6 +6,9 @@
 //! RDB_BRIDGE_ORIGINS  comma-separated, default the Vite dev server
 
 fn main() {
+    if rdbstudio_lib::db::ssh::maybe_run_askpass() {
+        return;
+    }
     let token = std::env::var("RDB_BRIDGE_TOKEN").unwrap_or_default();
     let port = std::env::var("RDB_BRIDGE_PORT")
         .ok()
