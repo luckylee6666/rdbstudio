@@ -84,13 +84,14 @@ pub async fn scan_keys(
                 pipe.cmd("TYPE").arg(raw_key).cmd("PTTL").arg(raw_key);
             }
             let replies: Vec<RVal> = pipe.query_async(&mut conn).await?;
-            for (raw_key, pair) in batch.into_iter().zip(replies.chunks_exact(2)) {
-                let kind = match &pair[0] {
+            let (pairs, _) = replies.as_chunks::<2>();
+            for (raw_key, [kind_val, pttl_val]) in batch.into_iter().zip(pairs) {
+                let kind = match kind_val {
                     RVal::SimpleString(s) => s.clone(),
                     RVal::BulkString(b) => String::from_utf8_lossy(b).into_owned(),
                     _ => continue,
                 };
-                let pttl = match &pair[1] {
+                let pttl = match pttl_val {
                     RVal::Int(n) => *n,
                     _ => -1,
                 };
