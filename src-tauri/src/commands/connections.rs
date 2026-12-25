@@ -128,7 +128,18 @@ pub fn list_connections(state: State<'_, AppState>) -> Vec<ConnectionConfig> {
 fn connection_target_signature(config: &ConnectionConfig) -> serde_json::Value {
     let mut value = serde_json::to_value(config).unwrap_or_default();
     if let Some(object) = value.as_object_mut() {
-        for key in ["name", "group", "pinned", "color", "password"] { object.remove(key); }
+        for key in ["name", "group", "pinned", "color", "password"] {
+            object.remove(key);
+        }
+        if let Some(ssh) = object.get_mut("ssh").and_then(serde_json::Value::as_object_mut) {
+            ssh.remove("password");
+            let blank_key_path = ssh
+                .get("key_path")
+                .is_some_and(|v| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty()));
+            if blank_key_path {
+                ssh.remove("key_path");
+            }
+        }
     }
     value
 }
@@ -694,5 +705,47 @@ mod tests {
         assert!(summary.connected);
         assert!(state.remove_tunnel("sqlite-legacy-ssh").is_none());
         state.remove_pool("sqlite-legacy-ssh").unwrap().close().await;
+    }
+
+    #[test]
+    fn target_signature_ignores_blank_ssh_password_and_key_path_but_tracks_real_changes() {
+        let mut stored = config("pg-ssh", "Before");
+        stored.ssh = Some(SshConfig {
+            host: "bastion.example".into(),
+            port: 22,
+            username: "ops".into(),
+            auth: Some("key".into()),
+            key_path: None,
+            password: None,
+        });
+        let mut renamed = stored.clone();
+        renamed.name = "After".into();
+        renamed.ssh.as_mut().unwrap().password = Some(String::new());
+        renamed.ssh.as_mut().unwrap().key_path = Some("   ".into());
+        assert_eq!(
+            connection_target_signature(&stored),
+            connection_target_signature(&renamed)
+        );
+
+        let mut port_changed = stored.clone();
+        port_changed.ssh.as_mut().unwrap().port = 2222;
+        assert_ne!(
+            connection_target_signature(&stored),
+            connection_target_signature(&port_changed)
+        );
+
+        let mut auth_changed = stored.clone();
+        auth_changed.ssh.as_mut().unwrap().auth = Some("password".into());
+        assert_ne!(
+            connection_target_signature(&stored),
+            connection_target_signature(&auth_changed)
+        );
+
+        let mut key_changed = stored.clone();
+        key_changed.ssh.as_mut().unwrap().key_path = Some("/tmp/id_ed25519".into());
+        assert_ne!(
+            connection_target_signature(&stored),
+            connection_target_signature(&key_changed)
+        );
     }
 }

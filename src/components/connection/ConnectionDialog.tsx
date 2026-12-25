@@ -476,6 +476,8 @@ export function ConnectionDialog({
                     <Label required>{t("conn.ssh.port")}</Label>
                     <Input
                       type="number"
+                      min={1}
+                      max={65535}
                       value={cfg.ssh.port ?? 22}
                       onChange={(e) =>
                         updateSsh({ port: e.target.value ? Number(e.target.value) : 22 })

@@ -127,27 +127,44 @@ fn find_binary(names: &[&str]) -> Option<PathBuf> {
     None
 }
 
+fn ssh_target_changed(current: &ConnectionConfig, config: &ConnectionConfig) -> bool {
+    type SshTargetKey<'a> = (&'a str, u16, &'a str, Option<&'a str>, Option<&'a str>);
+    fn key(c: &ConnectionConfig) -> Option<SshTargetKey<'_>> {
+        c.ssh.as_ref().map(|ssh| {
+            (
+                ssh.host.as_str(),
+                ssh.port,
+                ssh.username.as_str(),
+                ssh.auth.as_deref(),
+                ssh.key_path.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            )
+        })
+    }
+    key(current) != key(config)
+}
+
 /// Effective server address: the SSH tunnel's local forward when one is up,
 /// otherwise the configured host/port.
 async fn operation_password(state: &AppState, config: &ConnectionConfig) -> AppResult<Option<String>> {
     let _lifecycle = crate::state::sqlite_file_operation_lock().lock().await;
     let current = state.store.get(&config.id).ok_or_else(|| AppError::msg("connection was removed while starting the operation"))?;
-    if crate::db::build_url(&current)? != crate::db::build_url(config)? || current.ssh.as_ref().map(|ssh| (&ssh.host, &ssh.username, &ssh.key_path)) != config.ssh.as_ref().map(|ssh| (&ssh.host, &ssh.username, &ssh.key_path)) {
+    if crate::db::build_url(&current)? != crate::db::build_url(config)? || ssh_target_changed(&current, config) {
         return Err(AppError::msg("connection changed while starting the operation; retry"));
     }
     secret::read_password(&config.id)
 }
 
-fn effective_addr(state: &AppState, cfg: &ConnectionConfig) -> AppResult<(String, u16)> {
+fn effective_addr(state: &AppState, cfg: &ConnectionConfig) -> AppResult<(String, u16, bool)> {
     if let Some(t) = state.tunnels.read().get(&cfg.id) {
-        return Ok((t.local_host.clone(), t.local_port));
+        return Ok((t.local_host.clone(), t.local_port, true));
     }
     if cfg.ssh.is_some() {
         return Err(AppError::msg(
             "this connection uses an SSH tunnel — connect first so the tunnel is up",
         ));
     }
-    Ok(target_addr(cfg))
+    let (host, port) = target_addr(cfg);
+    Ok((host, port, false))
 }
 
 /// Mirror `build_url_with`: a tunnel dials localhost, so verify-full cannot
@@ -747,8 +764,7 @@ pub async fn dump_database(
                     "pg_dump not found — install it (e.g. `brew install libpq`) and retry",
                 )
             })?;
-            let (host, port) = effective_addr(&state, &cfg)?;
-            let via_tunnel = state.tunnels.read().contains_key(&cfg.id);
+            let (host, port, via_tunnel) = effective_addr(&state, &cfg)?;
             let db = cfg
                 .database
                 .as_deref()
@@ -786,8 +802,7 @@ pub async fn dump_database(
                     "mysqldump not found — install it (e.g. `brew install mysql-client`) and retry",
                 )
             })?;
-            let (host, port) = effective_addr(&state, &cfg)?;
-            let via_tunnel = state.tunnels.read().contains_key(&cfg.id);
+            let (host, port, via_tunnel) = effective_addr(&state, &cfg)?;
             let staged = staged_dump_file(Path::new(&dest_path))?;
             if let Some(op_id) = operation_id.as_deref() {
                 if let Some(progress) = state.io_progress.write().get_mut(op_id) { progress.output_path = Some(staged.path().to_owned()); }
@@ -895,8 +910,7 @@ pub async fn restore_database(
             let bin = find_binary(&["psql"]).ok_or_else(|| {
                 AppError::msg("psql not found — install it (e.g. `brew install libpq`) and retry")
             })?;
-            let (host, port) = effective_addr(&state, &cfg)?;
-            let via_tunnel = state.tunnels.read().contains_key(&cfg.id);
+            let (host, port, via_tunnel) = effective_addr(&state, &cfg)?;
             let db = cfg
                 .database
                 .as_deref()
@@ -932,8 +946,7 @@ pub async fn restore_database(
                     "mysql client not found — install it (e.g. `brew install mysql-client`) and retry",
                 )
             })?;
-            let (host, port) = effective_addr(&state, &cfg)?;
-            let via_tunnel = state.tunnels.read().contains_key(&cfg.id);
+            let (host, port, via_tunnel) = effective_addr(&state, &cfg)?;
             let file = std::fs::File::open(&src_path)?;
             progress_input(&state, operation_id.as_deref(), &file)?;
             let mut cmd = tokio::process::Command::new(bin);
@@ -1290,5 +1303,44 @@ mod tests {
         assert_eq!(dump_ssl_mode(&cfg, false).unwrap(), Some(SslMode::Require));
         cfg.ssl_mode = Some("disable".into());
         assert_eq!(dump_ssl_mode(&cfg, false).unwrap(), Some(SslMode::Disable));
+    }
+
+    #[test]
+    fn ssh_target_changed_detects_port_and_auth_changes() {
+        let base = ConnectionConfig {
+            id: "c".into(),
+            name: "c".into(),
+            driver: DriverKind::Postgres,
+            host: Some("db.internal".into()),
+            port: Some(5432),
+            database: Some("app".into()),
+            username: Some("u".into()),
+            file_path: None,
+            color: None,
+            pinned: false,
+            group: None,
+            ssl_mode: Some("disable".into()),
+            read_only: false,
+            ssh: Some(crate::model::SshConfig {
+                host: "bastion".into(),
+                port: 22,
+                username: "ops".into(),
+                auth: Some("key".into()),
+                key_path: None,
+                password: None,
+            }),
+            password: None,
+        };
+        let mut same = base.clone();
+        same.ssh.as_mut().unwrap().key_path = Some("".into());
+        assert!(!ssh_target_changed(&base, &same));
+
+        let mut port_changed = base.clone();
+        port_changed.ssh.as_mut().unwrap().port = 2222;
+        assert!(ssh_target_changed(&base, &port_changed));
+
+        let mut auth_changed = base.clone();
+        auth_changed.ssh.as_mut().unwrap().auth = Some("password".into());
+        assert!(ssh_target_changed(&base, &auth_changed));
     }
 }
