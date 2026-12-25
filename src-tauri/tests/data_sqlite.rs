@@ -1,7 +1,7 @@
 mod common;
 
 use rdbstudio_lib::db::data::{
-    self, Edit, EditBatch, Filter, FilterOp, OrderBy, SortDir, TableQuery,
+    self, Edit, EditBatch, Filter, FilterLogic, FilterOp, OrderBy, SortDir, TableQuery,
 };
 use rdbstudio_lib::model::DriverKind;
 use serde_json::json;
@@ -15,8 +15,49 @@ fn tq(table: &str) -> TableQuery {
         order_by: None,
         order_by_multi: vec![],
         filters: vec![],
+        filter_logic: FilterLogic::And,
         where_raw: None,
     }
+}
+
+#[tokio::test]
+async fn fetch_with_in_not_in_not_contains_and_or_logic() {
+    let pool = common::mem_pool().await;
+    common::seed_users(&pool).await;
+
+    let mut q = tq("users");
+    q.filters = vec![Filter {
+        column: "name".into(),
+        op: FilterOp::In,
+        value: Some("Alice, Carol".into()),
+    }];
+    let res = data::fetch(&pool, &q).await.unwrap();
+    assert_eq!(res.rows.len(), 2);
+
+    q.filters = vec![Filter {
+        column: "name".into(),
+        op: FilterOp::NotIn,
+        value: Some("Alice, Carol".into()),
+    }];
+    let res = data::fetch(&pool, &q).await.unwrap();
+    assert_eq!(res.rows.len(), 1);
+    assert_eq!(res.rows[0][1], json!("Bob"));
+
+    q.filters = vec![
+        Filter {
+            column: "name".into(),
+            op: FilterOp::Eq,
+            value: Some("Alice".into()),
+        },
+        Filter {
+            column: "name".into(),
+            op: FilterOp::NotContains,
+            value: Some("a".into()),
+        },
+    ];
+    q.filter_logic = FilterLogic::Or;
+    let res = data::fetch(&pool, &q).await.unwrap();
+    assert!(res.rows.len() >= 2);
 }
 
 #[tokio::test]

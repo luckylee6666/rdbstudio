@@ -58,6 +58,14 @@ export function AppShell() {
       } else if (k === "f" && e.shiftKey) {
         e.preventDefault();
         window.dispatchEvent(new Event("format-sql"));
+      } else if (!e.shiftKey && /^[1-9]$/.test(e.key)) {
+        const ws = useWorkspace.getState();
+        if (ws.tabs.length > 0) {
+          e.preventDefault();
+          const idx = e.key === "9" ? ws.tabs.length - 1 : Number(e.key) - 1;
+          const target = ws.tabs[Math.min(idx, ws.tabs.length - 1)];
+          if (target) ws.setActive(target.id);
+        }
       }
     };
     window.addEventListener("keydown", onKey);

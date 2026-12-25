@@ -14,6 +14,8 @@ import type {
   DataGenPreview,
   DataGenReport,
   DesignerChange,
+  DictionaryFormat,
+  DictionaryReport,
   EditBatch,
   EditResult,
   ExportOptions,
@@ -22,6 +24,7 @@ import type {
   ImportReport,
   McpAuthorization,
   McpStatus,
+  MongoIndexInfo,
   NavicatImportPreview,
   ScanPage,
   ServerMonitorSnapshot,
@@ -44,7 +47,11 @@ export interface QueryResult {
   /** SELECT produced more rows than the backend cap; the tail was dropped. */
   truncated: boolean;
 }
-export interface MongoFindResult { documents: string[]; has_more: boolean }
+export interface MongoFindResult {
+  documents: string[];
+  has_more: boolean;
+  total_count?: number | null;
+}
 
 export interface ParameterSetSummary { index: number; first_result: number; result_count: number; statements: number; affected: number }
 export type ParameterBatchOutcome = ScriptOutcome & { sets: ParameterSetSummary[]; failed_set: number | null };
@@ -160,8 +167,51 @@ export const api = {
   iotdbQuery: (id: string, sql: string) =>
     invoke<QueryResult>("iotdb_query", { connectionId: id, sql }),
   mongodbListCollections: (id: string, database: string) => invoke<string[]>("mongodb_list_collections", { id, database }),
-  mongodbFind: (id: string, database: string, collection: string, filter: string, skip: number, limit: number) =>
-    invoke<MongoFindResult>("mongodb_find", { id, database, collection, filter, skip, limit }),
+  mongodbFind: (
+    id: string,
+    database: string,
+    collection: string,
+    filter: string,
+    skip: number,
+    limit: number,
+    opts?: { sort?: string; projection?: string }
+  ) =>
+    invoke<MongoFindResult>("mongodb_find", {
+      id,
+      database,
+      collection,
+      filter,
+      skip,
+      limit,
+      ...(opts?.sort ? { sort: opts.sort } : {}),
+      ...(opts?.projection ? { projection: opts.projection } : {}),
+    }),
+  mongodbAggregate: (id: string, database: string, collection: string, pipeline: string) =>
+    invoke<MongoFindResult>("mongodb_aggregate", { id, database, collection, pipeline }),
+  mongodbListIndexes: (id: string, database: string, collection: string) =>
+    invoke<MongoIndexInfo[]>("mongodb_list_indexes", { id, database, collection }),
+  mongodbCreateIndex: (
+    id: string,
+    database: string,
+    collection: string,
+    keys: string,
+    opts?: { name?: string; unique?: boolean; sparse?: boolean }
+  ) =>
+    invoke<void>("mongodb_create_index", {
+      id,
+      database,
+      collection,
+      keys,
+      name: opts?.name || null,
+      unique: opts?.unique ?? false,
+      sparse: opts?.sparse ?? false,
+    }),
+  mongodbDropIndex: (id: string, database: string, collection: string, name: string) =>
+    invoke<void>("mongodb_drop_index", { id, database, collection, name }),
+  mongodbCreateCollection: (id: string, database: string, collection: string) =>
+    invoke<void>("mongodb_create_collection", { id, database, collection }),
+  mongodbDropCollection: (id: string, database: string, collection: string) =>
+    invoke<void>("mongodb_drop_collection", { id, database, collection }),
   mongodbInsert: (id: string, database: string, collection: string, document: string) => invoke<void>("mongodb_insert", { id, database, collection, document }),
   mongodbReplace: (id: string, database: string, collection: string, original: string, document: string) => invoke<void>("mongodb_replace", { id, database, collection, original, document }),
   mongodbDelete: (id: string, database: string, collection: string, original: string) => invoke<void>("mongodb_delete", { id, database, collection, original }),
@@ -317,6 +367,18 @@ export const api = {
       schema: schema ?? null,
       limit: limit ?? null,
     }),
+  exportDataDictionary: (
+    id: string,
+    format: DictionaryFormat,
+    path: string,
+    schema?: string
+  ) =>
+    invoke<DictionaryReport>("export_data_dictionary", {
+      id,
+      format,
+      path,
+      schema: schema ?? null,
+    }),
 
   exportTable: (
     id: string,
@@ -329,6 +391,18 @@ export const api = {
       table,
       options,
       schema: schema ?? null,
+    }),
+  exportResultXlsx: (
+    path: string,
+    columns: string[],
+    rows: unknown[][],
+    sheetName?: string
+  ) =>
+    invoke<ExportReport>("export_result_xlsx", {
+      path,
+      sheetName: sheetName ?? null,
+      columns,
+      rows,
     }),
   importCsv: (id: string, options: ImportCsvOptions) =>
     invoke<ImportReport>("import_csv", { id, options }),

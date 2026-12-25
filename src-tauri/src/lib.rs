@@ -87,6 +87,12 @@ fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> boo
         commands::iotdb::iotdb_query,
         commands::mongodb::mongodb_list_collections,
         commands::mongodb::mongodb_find,
+        commands::mongodb::mongodb_aggregate,
+        commands::mongodb::mongodb_list_indexes,
+        commands::mongodb::mongodb_create_index,
+        commands::mongodb::mongodb_drop_index,
+        commands::mongodb::mongodb_create_collection,
+        commands::mongodb::mongodb_drop_collection,
         commands::mongodb::mongodb_insert,
         commands::mongodb::mongodb_replace,
         commands::mongodb::mongodb_delete,
@@ -154,6 +160,7 @@ fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> boo
         commands::dump::cancel_db_io,
         commands::dump::db_io_progress,
         commands::io::export_table,
+        commands::io::export_result_xlsx,
         commands::io::import_csv,
         commands::io::preview_csv,
         commands::io::preview_import_file,
@@ -163,6 +170,7 @@ fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> boo
         commands::io::read_binary_file,
         commands::io::write_binary_file,
         commands::schema::describe_schema,
+        commands::schema::export_data_dictionary,
     ]
 }
 

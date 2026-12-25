@@ -1,4 +1,5 @@
 use crate::db::design::{self, TableDescription};
+use crate::db::dictionary::{self, DictionaryFormat, DictionaryReport};
 use crate::db::meta;
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
@@ -31,4 +32,18 @@ pub async fn describe_schema(
         }
     }
     Ok(out)
+}
+
+#[tauri::command]
+pub async fn export_data_dictionary(
+    state: State<'_, AppState>,
+    id: String,
+    schema: Option<String>,
+    format: DictionaryFormat,
+    path: String,
+) -> AppResult<DictionaryReport> {
+    let pool = state
+        .get_pool(&id)
+        .ok_or_else(|| AppError::msg("not connected"))?;
+    dictionary::export_data_dictionary(&pool, schema.as_deref(), format, &path).await
 }

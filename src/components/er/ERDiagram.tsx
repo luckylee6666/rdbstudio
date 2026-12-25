@@ -8,6 +8,7 @@ import {
   MiniMap,
   Position,
   ReactFlow,
+  useReactFlow,
   type Edge,
   type Node,
   type NodeChange,
@@ -75,12 +76,42 @@ function escapeXml(str: string): string {
  */
 export function buildErSvg(
   tables: TableDescription[],
-  customPositions?: ErPositions
+  customPositions?: ErPositions,
+  theme: "dark" | "light" = "dark",
+  direction: "LR" | "TB" = "LR"
 ): string {
-  const { nodes, edges } = buildGraph(tables, customPositions);
+  const { nodes, edges } = buildGraph(tables, customPositions, direction);
   if (nodes.length === 0) {
     return `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200"></svg>`;
   }
+  const palette =
+    theme === "light"
+      ? {
+          bg: "#f8fafc",
+          card: "#ffffff",
+          header: "#f1f5f9",
+          border: "#cbd5e1",
+          title: "#0f172a",
+          col: "#1e293b",
+          type: "#0284c7",
+          pk: "#2563eb",
+          fk: "#059669",
+          edge: "#64748b",
+          dot: "#0284c7",
+        }
+      : {
+          bg: "#0f172a",
+          card: "#1e293b",
+          header: "#0f172a",
+          border: "#334155",
+          title: "#f8fafc",
+          col: "#e2e8f0",
+          type: "#7dd3fc",
+          pk: "#38bdf8",
+          fk: "#34d399",
+          edge: "#64748b",
+          dot: "#38bdf8",
+        };
   const posMap = new Map<string, { x: number; y: number; h: number; desc: TableDescription }>();
   let minX = Infinity;
   let minY = Infinity;
@@ -109,9 +140,7 @@ export function buildErSvg(
   lines.push(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11">`
   );
-  lines.push(
-    `<rect width="100%" height="100%" fill="#0f172a" />`
-  );
+  lines.push(`<rect width="100%" height="100%" fill="${palette.bg}" />`);
 
   // Render FK edges first so table cards sit above connectors
   for (const e of edges) {
@@ -134,9 +163,9 @@ export function buildErSvg(
     const y2 = dst.y + oy + HEADER_H + dstIdx * ROW_H + ROW_H / 2;
     const cx = (x1 + x2) / 2;
     lines.push(
-      `<path d="M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}" fill="none" stroke="#64748b" stroke-width="1.5" />`
+      `<path d="M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}" fill="none" stroke="${palette.edge}" stroke-width="1.5" />`
     );
-    lines.push(`<circle cx="${x2}" cy="${y2}" r="3" fill="#38bdf8" />`);
+    lines.push(`<circle cx="${x2}" cy="${y2}" r="3" fill="${palette.dot}" />`);
   }
 
   // Render table nodes
@@ -147,16 +176,16 @@ export function buildErSvg(
     const { desc } = item;
     lines.push(`<g transform="translate(${x}, ${y})">`);
     lines.push(
-      `<rect width="${NODE_WIDTH}" height="${h}" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1" />`
+      `<rect width="${NODE_WIDTH}" height="${h}" rx="8" fill="${palette.card}" stroke="${palette.border}" stroke-width="1" />`
     );
     lines.push(
-      `<rect width="${NODE_WIDTH}" height="${HEADER_H}" rx="8" fill="#0f172a" />`
+      `<rect width="${NODE_WIDTH}" height="${HEADER_H}" rx="8" fill="${palette.header}" />`
     );
     lines.push(
-      `<line x1="0" y1="${HEADER_H}" x2="${NODE_WIDTH}" y2="${HEADER_H}" stroke="#334155" stroke-width="1" />`
+      `<line x1="0" y1="${HEADER_H}" x2="${NODE_WIDTH}" y2="${HEADER_H}" stroke="${palette.border}" stroke-width="1" />`
     );
     lines.push(
-      `<text x="12" y="20" fill="#f8fafc" font-weight="bold" font-size="12">${escapeXml(
+      `<text x="12" y="20" fill="${palette.title}" font-weight="bold" font-size="12">${escapeXml(
         desc.name
       )}</text>`
     );
@@ -167,21 +196,21 @@ export function buildErSvg(
         : desc.foreign_keys.some((f) => f.columns.includes(col.name))
         ? "FK"
         : "";
-      const badgeColor = col.is_primary_key ? "#38bdf8" : "#34d399";
+      const badgeColor = col.is_primary_key ? palette.pk : palette.fk;
       if (badge) {
         lines.push(
           `<text x="10" y="${cy + 15}" fill="${badgeColor}" font-size="9" font-weight="bold">${badge}</text>`
         );
       }
       lines.push(
-        `<text x="30" y="${cy + 15}" fill="#e2e8f0">${escapeXml(
+        `<text x="30" y="${cy + 15}" fill="${palette.col}">${escapeXml(
           col.name
         )}</text>`
       );
       lines.push(
         `<text x="${NODE_WIDTH - 10}" y="${
           cy + 15
-        }" fill="#7dd3fc" font-size="10" text-anchor="end">${escapeXml(
+        }" fill="${palette.type}" font-size="10" text-anchor="end">${escapeXml(
           col.data_type
         )}</text>`
       );
@@ -197,20 +226,24 @@ export function ERDiagram({
   tables,
   layoutKey,
   layoutResetVersion = 0,
+  direction = "LR",
   onPositionsChange,
+  onOpenTable,
 }: {
   tables: TableDescription[];
   layoutKey?: string;
   layoutResetVersion?: number;
+  direction?: "LR" | "TB";
   onPositionsChange?: (positions: ErPositions) => void;
+  onOpenTable?: (tableName: string) => void;
 }) {
   const [hoverTable, setHoverTable] = useState<string | null>(null);
   const { theme } = useTheme();
 
   const { nodes, edges } = useMemo(
-    () => buildGraph(tables, loadErPositions(layoutKey)),
+    () => buildGraph(tables, loadErPositions(layoutKey), direction),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tables, layoutKey, layoutResetVersion]
+    [tables, layoutKey, layoutResetVersion, direction]
   );
   const [localNodes, setLocalNodes] = useState<Node[]>(nodes);
 
@@ -260,6 +293,7 @@ export function ERDiagram({
     data: {
       ...(n.data as TableNodeData),
       onHover: setHoverTable,
+      onOpenTable,
       highlighted:
         hoverTable === n.id ||
         edges.some(
@@ -286,6 +320,7 @@ export function ERDiagram({
         minZoom={0.25}
         maxZoom={1.75}
       >
+        <FitOnReset version={layoutResetVersion} direction={direction} />
         <Background
           variant={BackgroundVariant.Dots}
           color="hsl(var(--border))"
@@ -308,6 +343,24 @@ export function ERDiagram({
   );
 }
 
+function FitOnReset({
+  version,
+  direction,
+}: {
+  version: number;
+  direction: "LR" | "TB";
+}) {
+  const { fitView } = useReactFlow();
+  useEffect(() => {
+    if (version === 0 && direction === "LR") return;
+    const id = window.requestAnimationFrame(() => {
+      void fitView({ padding: 0.2, duration: 180 });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [fitView, version, direction]);
+  return null;
+}
+
 const nodeTypes = {
   table: TableNode,
 };
@@ -316,17 +369,22 @@ type TableNodeProps = NodeProps<
   Node<
     TableNodeData & {
       onHover: (id: string | null) => void;
+      onOpenTable?: (tableName: string) => void;
       highlighted: boolean;
     }
   >
 >;
 
 function TableNode({ id, data }: TableNodeProps) {
-  const { desc, onHover, highlighted } = data;
+  const { desc, onHover, onOpenTable, highlighted } = data;
   return (
     <div
       onMouseEnter={() => onHover(id)}
       onMouseLeave={() => onHover(null)}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        onOpenTable?.(desc.name);
+      }}
       className={cn(
         "overflow-hidden rounded-lg border bg-surface-elevated text-[11.5px] shadow-soft transition-shadow",
         highlighted
@@ -410,14 +468,15 @@ function columnHandle(side: "in" | "out", column: string) {
 
 export function buildGraph(
   tables: TableDescription[],
-  customPositions?: ErPositions
+  customPositions?: ErPositions,
+  direction: "LR" | "TB" = "LR"
 ): {
   nodes: Node[];
   edges: Edge[];
 } {
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
-  g.setGraph({ rankdir: "LR", nodesep: 60, ranksep: 100 });
+  g.setGraph({ rankdir: direction, nodesep: 60, ranksep: 100 });
 
   for (const t of tables) {
     g.setNode(t.name, { width: NODE_WIDTH, height: nodeHeight(t) });

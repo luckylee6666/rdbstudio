@@ -7,7 +7,10 @@ import {
   ArrowUpRight,
   Braces,
   Clipboard,
+  CopyPlus,
+  Eraser,
   FileText,
+  Filter as FilterIcon,
   RotateCcw,
   Terminal,
   Trash2,
@@ -50,6 +53,12 @@ interface Props {
   onCellEdit: (rowKey: string, colIndex: number, value: unknown) => void;
   onRowRevert: (rowKey: string) => void;
   onRowDelete: (rowKey: string) => void;
+  onQuickFilter?: (
+    column: string,
+    op: "eq" | "neq" | "is_null" | "not_null",
+    value?: string
+  ) => void;
+  onDuplicateRow?: (values: unknown[]) => void;
   /** Binary cells cannot be typed into; double-click opens the row form. */
   onOpenForm?: (rowKey: string) => void;
 }
@@ -99,6 +108,8 @@ export function TableDataGrid({
   onCellEdit,
   onRowRevert,
   onRowDelete,
+  onQuickFilter,
+  onDuplicateRow,
   onOpenForm,
 }: Props) {
   const parentRef = useRef<HTMLDivElement>(null);
@@ -125,15 +136,80 @@ export function TableDataGrid({
   );
 
   const copyMenu = (sel: { rowIndex: number; col: number }): MenuEntry[] => {
-    const values = rows[sel.rowIndex]?.values ?? [];
+    const row = rows[sel.rowIndex];
+    const values = row?.values ?? [];
+    const col = columns[sel.col];
+    const cellVal = values[sel.col];
+    const isNull = cellVal === null || cellVal === undefined;
     const names = columns.map((c) => c.name);
-    return [
+    const rowCanEdit =
+      !!row &&
+      !row.deleted &&
+      (row.kind === "insert" || (editable && row.editable !== false));
+    const entries: MenuEntry[] = [
       {
         id: "copy-cell",
         label: t("grid.copy_cell"),
         icon: Clipboard,
-        onClick: () => void copyText(cellText(values[sel.col])),
+        onClick: () => void copyText(cellText(cellVal)),
       },
+    ];
+    if (rowCanEdit && col && col.nullable && !isNull && !isBinaryType(col.data_type)) {
+      entries.push({
+        id: "set-null",
+        label: t("grid.set_null"),
+        icon: Eraser,
+        onClick: () => onCellEdit(row.key, sel.col, null),
+      });
+    }
+    if (onQuickFilter && col && !isBinaryType(col.data_type)) {
+      entries.push({ id: "sep-filter", label: "", separator: true });
+      if (isNull) {
+        entries.push(
+          {
+            id: "filter-is-null",
+            label: `${col.name} IS NULL`,
+            icon: FilterIcon,
+            onClick: () => onQuickFilter(col.name, "is_null"),
+          },
+          {
+            id: "filter-not-null",
+            label: `${col.name} IS NOT NULL`,
+            icon: FilterIcon,
+            onClick: () => onQuickFilter(col.name, "not_null"),
+          }
+        );
+      } else {
+        const raw = cellText(cellVal);
+        const preview = raw.length > 24 ? raw.slice(0, 24) + "…" : raw;
+        entries.push(
+          {
+            id: "filter-eq",
+            label: `${t("grid.filter_eq")} ${preview}`,
+            icon: FilterIcon,
+            onClick: () => onQuickFilter(col.name, "eq", raw),
+          },
+          {
+            id: "filter-neq",
+            label: `${t("grid.filter_neq")} ${preview}`,
+            icon: FilterIcon,
+            onClick: () => onQuickFilter(col.name, "neq", raw),
+          }
+        );
+      }
+    }
+    if (editable && onDuplicateRow && row) {
+      entries.push(
+        { id: "sep-row", label: "", separator: true },
+        {
+          id: "duplicate-row",
+          label: t("grid.duplicate_row"),
+          icon: CopyPlus,
+          onClick: () => onDuplicateRow(values),
+        }
+      );
+    }
+    entries.push(
       { id: "sep", label: "", separator: true },
       {
         id: "copy-insert",
@@ -155,8 +231,9 @@ export function TableDataGrid({
         label: t("grid.copy_json"),
         icon: Braces,
         onClick: () => void copyText(toJSONRows(names, [values])),
-      },
-    ];
+      }
+    );
+    return entries;
   };
 
   useEffect(() => {
@@ -176,6 +253,33 @@ export function TableDataGrid({
     estimateSize: () => ROW_HEIGHT,
     overscan: 12,
   });
+
+  const moveEditByTab = useCallback(
+    (rowIndex: number, colIndex: number, dir: 1 | -1) => {
+      let r = rowIndex;
+      let c = colIndex + dir;
+      while (r >= 0 && r < rows.length) {
+        const row = rows[r];
+        const rowCanEdit =
+          !row.deleted &&
+          (row.kind === "insert" || (editable && row.editable !== false));
+        if (rowCanEdit) {
+          while (c >= 0 && c < columns.length) {
+            if (!isBinaryType(columns[c].data_type)) {
+              setEditing({ row: row.key, col: c });
+              rowVirtualizer.scrollToIndex(r);
+              return;
+            }
+            c += dir;
+          }
+        }
+        r += dir;
+        c = dir === 1 ? 0 : columns.length - 1;
+      }
+      setEditing(null);
+    },
+    [rows, columns, editable, rowVirtualizer]
+  );
 
   const startResize = useCallback(
     (e: React.MouseEvent, index: number) => {
@@ -312,9 +416,13 @@ export function TableDataGrid({
                             ? () => onFkJump(c.name, row.values[i])
                             : undefined
                         }
-                        onCommit={(v) => {
-                          setEditing(null);
+                        onCommit={(v, tabDir) => {
                           onCellEdit(row.key, i, v);
+                          if (tabDir) {
+                            moveEditByTab(vr.index, i, tabDir);
+                          } else {
+                            setEditing(null);
+                          }
                         }}
                         onContextMenu={(e) => {
                           e.preventDefault();
@@ -485,7 +593,7 @@ function EditableCell({
   onFkJump?: () => void;
   onStartEdit: () => void;
   onStopEdit: () => void;
-  onCommit: (v: unknown) => void;
+  onCommit: (v: unknown, tabDir?: 1 | -1) => void;
   onContextMenu?: (e: React.MouseEvent) => void;
 }) {
   const t = useT();
@@ -507,7 +615,7 @@ function EditableCell({
       <CellInput
         initial={isNull ? "" : display}
         width={width}
-        onCommit={(text) => onCommit(parseGridCellInput(text, column))}
+        onCommit={(text, tabDir) => onCommit(parseGridCellInput(text, column), tabDir)}
         onCancel={onStopEdit}
       />
     );
@@ -562,7 +670,7 @@ function CellInput({
 }: {
   initial: string;
   width: number;
-  onCommit: (v: string) => void;
+  onCommit: (v: string, tabDir?: 1 | -1) => void;
   onCancel: () => void;
 }) {
   const [val, setVal] = useState(initial);
@@ -610,7 +718,13 @@ function CellInput({
         }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
-          if (e.key === "Enter") {
+          if (e.key === "Tab") {
+            e.preventDefault();
+            if (!committedRef.current) {
+              committedRef.current = true;
+              commitRef.current(val, e.shiftKey ? -1 : 1);
+            }
+          } else if (e.key === "Enter") {
             e.preventDefault();
             if (!committedRef.current) {
               committedRef.current = true;

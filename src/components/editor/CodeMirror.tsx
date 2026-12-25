@@ -30,13 +30,28 @@ import {
   foldKeymap,
   indentOnInput,
 } from "@codemirror/language";
-import { sql } from "@codemirror/lang-sql";
+import { MySQL, PostgreSQL, SQLite, StandardSQL, sql } from "@codemirror/lang-sql";
+import type { DriverKind } from "@/types";
 import { rdbHighlight, rdbTheme } from "./sql-theme";
+
+function dialectForDriver(driver?: DriverKind) {
+  switch (driver) {
+    case "postgres":
+      return PostgreSQL;
+    case "mysql":
+      return MySQL;
+    case "sqlite":
+      return SQLite;
+    default:
+      return StandardSQL;
+  }
+}
 
 interface Props {
   value: string;
   onChange: (v: string) => void;
   onRun?: (opts: { selection?: string }) => void;
+  driver?: DriverKind;
   // Map of table name → column names for SQL autocomplete. Empty arrays still
   // surface table-name completion via @codemirror/lang-sql's schema option.
   schema?: Record<string, string[]>;
@@ -51,6 +66,7 @@ export function CodeMirrorEditor({
   value,
   onChange,
   onRun,
+  driver,
   schema,
   className,
   selectionGetter,
@@ -103,7 +119,9 @@ export function CodeMirrorEditor({
         crosshairCursor(),
         history(),
         highlightSelectionMatches(),
-        sqlCompartment.current.of(sql({ schema: schema ?? {} })),
+        sqlCompartment.current.of(
+          sql({ dialect: dialectForDriver(driver), schema: schema ?? {} })
+        ),
         themeCompartment.current.of([rdbTheme, rdbHighlight]),
         keymap.of([
           { key: "Mod-Enter", preventDefault: true, run: runCommand },
@@ -166,11 +184,11 @@ export function CodeMirrorEditor({
     if (!v) return;
     v.dispatch({
       effects: sqlCompartment.current.reconfigure(
-        sql({ schema: schema ?? {} })
+        sql({ dialect: dialectForDriver(driver), schema: schema ?? {} })
       ),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [schemaKey]);
+  }, [schemaKey, driver]);
 
   return <div ref={hostRef} className={className} style={{ height: "100%" }} />;
 }

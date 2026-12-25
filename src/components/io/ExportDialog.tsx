@@ -135,10 +135,18 @@ export function ExportDialog({
   };
 
   const pickPath = async () => {
-    const ext = format === "csv" ? "csv" : format === "json" ? "json" : "sql";
+    const ext =
+      format === "csv"
+        ? "csv"
+        : format === "json"
+        ? "json"
+        : format === "xlsx"
+        ? "xlsx"
+        : "sql";
+    const filterName = format === "xlsx" ? "Excel" : ext.toUpperCase();
     const picked = await saveDialog({
       defaultPath: `${table}.${ext}`,
-      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+      filters: [{ name: filterName, extensions: [ext] }],
     });
     if (typeof picked === "string") setPath(picked);
   };
@@ -231,6 +239,7 @@ export function ExportDialog({
               onChange={(e) => setFormat(e.target.value as ExportFormat)}
             >
               <option value="csv">CSV</option>
+              <option value="xlsx">Excel (.xlsx)</option>
               <option value="json">JSON</option>
               <option value="sql">SQL INSERTs</option>
             </Select>
@@ -280,6 +289,16 @@ export function ExportDialog({
                 />
               </div>
             </div>
+          </div>
+        )}
+
+        {format === "xlsx" && (
+          <div className="flex items-center gap-4 rounded-lg border border-border/70 bg-surface-muted/30 p-3 text-[12.5px]">
+            <Check
+              label={t("export.include_header")}
+              checked={header}
+              onChange={setHeader}
+            />
           </div>
         )}
 

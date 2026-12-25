@@ -409,3 +409,58 @@ async fn export_table_applies_column_masks_across_formats() {
     assert_eq!(alice["email"], "a***@example.com");
     assert!(alice["age"].is_null());
 }
+
+#[tokio::test]
+async fn export_xlsx_roundtrips_with_column_masks_and_result_export() {
+    use calamine::{Data, Reader, Xlsx};
+
+    let pool = common::mem_pool().await;
+    common::seed_users(&pool).await;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let table_xlsx = dir.path().join("users.xlsx");
+    let mut masks = HashMap::new();
+    masks.insert("email".into(), MaskKind::Email);
+
+    let report = io::export_table(
+        &pool,
+        None,
+        "users",
+        &ExportOptions {
+            format: ExportFormat::Xlsx,
+            path: table_xlsx.to_string_lossy().into_owned(),
+            delimiter: ',',
+            include_header: true,
+            quote_all: false,
+            batch_size: 2,
+            include_ddl: false,
+            include_data: true,
+            column_masks: masks,
+        },
+    )
+    .await
+    .expect("export table xlsx");
+    assert_eq!(report.rows_written, 3);
+    assert!(report.bytes > 0);
+
+    let mut wb: Xlsx<_> = calamine::open_workbook(&table_xlsx).expect("open xlsx");
+    let range = wb.worksheet_range("users").expect("sheet users");
+    let rows: Vec<Vec<Data>> = range.rows().map(|r| r.to_vec()).collect();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0][0], Data::String("id".into()));
+    assert_eq!(rows[1][1], Data::String("Alice".into()));
+    assert_eq!(rows[1][3], Data::String("a***@example.com".into()));
+
+    let result_xlsx = dir.path().join("query_result.xlsx");
+    let res_rep = io::export_result_xlsx(
+        result_xlsx.to_str().unwrap(),
+        "Query",
+        &["k".into(), "v".into()],
+        &[vec![serde_json::json!("x"), serde_json::json!(42)]],
+    )
+    .expect("export result xlsx");
+    assert_eq!(res_rep.rows_written, 1);
+    let mut wb2: Xlsx<_> = calamine::open_workbook(&result_xlsx).expect("open result xlsx");
+    let r2 = wb2.worksheet_range("Query").expect("sheet Query");
+    assert_eq!(r2.height(), 2);
+}

@@ -320,6 +320,7 @@ async fn temporal_and_decimal_columns_decode_and_like_filters_run() {
         order_by: None,
         order_by_multi: vec![],
         filters: vec![],
+        filter_logic: Default::default(),
         where_raw: None,
     };
     let grid = data::fetch(&db, &q).await.expect("fetch");

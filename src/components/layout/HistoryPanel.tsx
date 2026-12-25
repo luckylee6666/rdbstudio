@@ -1,7 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, CheckCircle2, Loader2, Search, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clipboard,
+  Loader2,
+  RefreshCw,
+  Search,
+  Trash2,
+} from "lucide-react";
 import { api, type HistoryEntry } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { copyText } from "@/lib/clipboard";
 import { useWorkspace } from "@/store/workspace";
 import { useConnections } from "@/store/connections";
 import { toast } from "@/store/toasts";
@@ -12,34 +21,50 @@ export function HistoryPanel() {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "ok" | "error">("all");
+  const [connFilter, setConnFilter] = useState<string>("");
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const mountedRef = useRef(true);
   const openTab = useWorkspace((s) => s.openTab);
   const connections = useConnections((s) => s.list);
   const t = useT();
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
       const es = await api.listHistory(200);
-      setEntries(es);
+      if (mountedRef.current) setEntries(es);
     } catch (e: unknown) {
-      toast.error(t("history.load_failed"), String(e));
+      if (mountedRef.current) toast.error(t("history.load_failed"), String(e));
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
-  };
+  }, [t]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void load();
-  }, []);
+    const onUpdated = () => void load();
+    window.addEventListener("history-updated", onUpdated);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener("history-updated", onUpdated);
+    };
+  }, [load]);
 
   const filtered = useMemo(() => {
-    if (!q.trim()) return entries;
-    const needle = q.toLowerCase();
-    return entries.filter(
-      (e) => e.sql.toLowerCase().includes(needle) || (e.error ?? "").toLowerCase().includes(needle)
-    );
-  }, [entries, q]);
+    const needle = q.trim().toLowerCase();
+    return entries.filter((e) => {
+      if (statusFilter === "ok" && e.error) return false;
+      if (statusFilter === "error" && !e.error) return false;
+      if (connFilter && e.connection_id !== connFilter) return false;
+      if (!needle) return true;
+      return (
+        e.sql.toLowerCase().includes(needle) ||
+        (e.error ?? "").toLowerCase().includes(needle)
+      );
+    });
+  }, [entries, q, statusFilter, connFilter]);
 
   const onOpen = (e: HistoryEntry) => {
     const id = `query:hist:${e.id}`;
@@ -74,23 +99,71 @@ export function HistoryPanel() {
         <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
           {t("sidebar.history")}
         </div>
-        <button
-          onClick={() => setConfirmOpen(true)}
-          title={t("sidebar.clear")}
-          className="grid h-6 w-6 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex items-center gap-0.5">
+          <button
+            onClick={() => void load()}
+            title={t("common.refresh")}
+            className="grid h-6 w-6 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+          </button>
+          <button
+            onClick={() => setConfirmOpen(true)}
+            title={t("sidebar.clear")}
+            className="grid h-6 w-6 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
-      <div className="px-2 pb-2">
+      <div className="space-y-1.5 px-2 pb-2">
         <div className="flex h-7 items-center gap-1.5 rounded-md border border-border/70 bg-surface px-2 text-[12px]">
           <Search className="h-3 w-3 text-muted-foreground" />
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder={t("common.filter")}
-            className="flex-1 border-0 bg-transparent outline-none placeholder:text-muted-foreground/60"
+            className="min-w-0 flex-1 border-0 bg-transparent outline-none placeholder:text-muted-foreground/60"
           />
+        </div>
+        <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5 rounded-md bg-surface-muted p-0.5 text-[10.5px]">
+            {(
+              [
+                ["all", t("history.filter.all")],
+                ["ok", t("history.filter.ok")],
+                ["error", t("history.filter.error")],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setStatusFilter(id)}
+                className={cn(
+                  "rounded px-1.5 py-0.5 transition-colors",
+                  statusFilter === id
+                    ? "bg-surface font-medium text-foreground shadow-soft"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {connections.length > 1 && (
+            <select
+              value={connFilter}
+              onChange={(e) => setConnFilter(e.target.value)}
+              className="h-6 min-w-0 flex-1 truncate rounded-md border border-border/70 bg-surface px-1.5 text-[10.5px] text-foreground outline-none focus:border-brand/60"
+            >
+              <option value="">{t("history.all_connections")}</option>
+              {connections.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
@@ -127,6 +200,27 @@ export function HistoryPanel() {
                       </span>
                       <span className="ml-auto tabular-nums">
                         {e.elapsed_ms}ms
+                      </span>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        title={t("common.copy")}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          void copyText(e.sql).then((ok) => {
+                            if (ok) toast.success(t("common.copied"));
+                          });
+                        }}
+                        onKeyDown={(ev) => {
+                          if (ev.key === "Enter" || ev.key === " ") {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            void copyText(e.sql);
+                          }
+                        }}
+                        className="grid h-4 w-4 place-items-center rounded opacity-0 hover:bg-accent hover:text-foreground group-hover:opacity-100"
+                      >
+                        <Clipboard className="h-2.5 w-2.5" />
                       </span>
                     </div>
                     <pre className="max-h-12 overflow-hidden whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.35] text-foreground/85 line-clamp-2">

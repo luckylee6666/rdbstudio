@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import {
   Activity,
   Binary,
+  BookOpen,
   Bot,
   Braces,
   AlertTriangle,
@@ -56,7 +57,13 @@ import { api, type DumpReport, type RestoreReport } from "@/lib/api";
 import { toast } from "@/store/toasts";
 import { quoteIdent } from "@/lib/sql";
 import { ExportDialog } from "@/components/io/ExportDialog";
+import { DataDictionaryDialog } from "@/components/io/DataDictionaryDialog";
 import { ImportDialog } from "@/components/io/ImportDialog";
+import {
+  parseConnectionsJson,
+  serializeConnectionsJson,
+} from "@/lib/connectionPortability";
+import { saveTextFile } from "@/lib/csv";
 import { DataGeneratorDialog } from "@/components/io/DataGeneratorDialog";
 import { DbIoProgress } from "@/components/io/DbIoProgress";
 import { DatabaseExportDialog } from "@/components/io/DatabaseExportDialog";
@@ -143,6 +150,7 @@ export function ConnectionTree() {
   const [navicatPreview, setNavicatPreview] =
     useState<NavicatImportPreview | null>(null);
   const [navicatFileName, setNavicatFileName] = useState("");
+  const [navicatTitle, setNavicatTitle] = useState<string | undefined>(undefined);
   const [navicatOpen, setNavicatOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ConnectionConfig | null>(null);
   const t = useT();
@@ -165,20 +173,37 @@ export function ConnectionTree() {
 
   const newGroup = () => setPromptOpen(true);
 
-  const importNavicat = async () => {
+  const importConnections = async () => {
     const picked = await openDialog({
       multiple: false,
       directory: false,
-      filters: [{ name: "Navicat Connections", extensions: ["ncx"] }],
+      filters: [{ name: "Connections (.json / .ncx)", extensions: ["json", "ncx"] }],
     });
     if (typeof picked !== "string" || !picked) return;
     try {
-      const preview = await api.previewNavicatConnections(picked);
+      const isJson = picked.toLowerCase().endsWith(".json");
+      const preview = isJson
+        ? parseConnectionsJson(await invoke<string>("read_sql_file", { path: picked }))
+        : await api.previewNavicatConnections(picked);
       setNavicatPreview(preview);
       setNavicatFileName(picked.split(/[\\/]/).pop() || picked);
+      setNavicatTitle(isJson ? t("conn.json.import_title") : undefined);
       setNavicatOpen(true);
     } catch (error) {
       toast.error(t("conn.navicat.failed"), String(error));
+    }
+  };
+
+  const exportConnections = async () => {
+    if (list.length === 0) return;
+    try {
+      const json = serializeConnectionsJson(list);
+      const saved = await saveTextFile("rdbstudio-connections.json", json, "json");
+      if (saved) {
+        toast.success(t("conn.json.export_done", { n: list.length }), saved);
+      }
+    } catch (error) {
+      toast.error(t("conn.json.export_failed"), String(error));
     }
   };
 
@@ -212,11 +237,19 @@ export function ConnectionTree() {
             <FolderPlus className="h-3.5 w-3.5" />
           </button>
           <button
-            onClick={() => void importNavicat()}
-            title={t("conn.navicat.import")}
+            onClick={() => void importConnections()}
+            title={t("conn.portability.import")}
             className="grid h-6 w-6 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             <FileUp className="h-3.5 w-3.5" />
+          </button>
+          <button
+            onClick={() => void exportConnections()}
+            disabled={list.length === 0}
+            title={t("conn.json.export")}
+            className="grid h-6 w-6 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+          >
+            <FileDown className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={newConn}
@@ -269,6 +302,7 @@ export function ConnectionTree() {
         open={navicatOpen}
         preview={navicatPreview}
         fileName={navicatFileName}
+        title={navicatTitle}
         onClose={() => setNavicatOpen(false)}
       />
 
@@ -1314,7 +1348,7 @@ function ConnectionBranch({
               icon: Bot,
               onClick: () => setMcpOpen(true),
             },
-            ...(hasTree ? [{
+            ...(hasTree || cfg.driver === "mongodb" ? [{
               id: "monitor",
               label: t("tool.monitor.title"),
               icon: Activity,
@@ -1424,6 +1458,7 @@ function DatabaseNode({
   const [viewCreateOpen, setViewCreateOpen] = useState(false);
   const [redisCreateOpen, setRedisCreateOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [dictOpen, setDictOpen] = useState(false);
   const refreshBranch = useConnections((s) => s.refreshBranch);
   const readOnly = useConnections((s) => !!s.list.find((c) => c.id === connectionId)?.read_only);
   const t = useT();
@@ -1521,6 +1556,16 @@ function DatabaseNode({
               disabled: driver === "redis",
               onClick: () => setExportOpen(true),
             },
+            ...(isRelationalDriver(driver)
+              ? [
+                  {
+                    id: "data_dictionary",
+                    label: t("tree.data_dictionary"),
+                    icon: BookOpen,
+                    onClick: () => setDictOpen(true),
+                  } satisfies MenuEntry,
+                ]
+              : []),
             {
               id: "query",
               label: t("tree.new_query"),
@@ -1603,6 +1648,13 @@ function DatabaseNode({
         driver={driver}
         database={database}
         onClose={() => setExportOpen(false)}
+      />
+      <DataDictionaryDialog
+        open={dictOpen}
+        connectionId={connectionId}
+        database={database}
+        schema={passSchema}
+        onClose={() => setDictOpen(false)}
       />
     </div>
   );

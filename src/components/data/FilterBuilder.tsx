@@ -1,14 +1,15 @@
 import { useMemo, useState } from "react";
 import { Plus, Trash2, X } from "lucide-react";
-import type { ColumnInfo, Filter, FilterOp } from "@/types";
+import type { ColumnInfo, Filter, FilterLogic, FilterOp } from "@/types";
 import { cn } from "@/lib/cn";
 import { useT } from "@/store/i18n";
 
 interface Props {
   columns: ColumnInfo[];
   filters: Filter[];
+  filterLogic?: FilterLogic;
   whereRaw: string;
-  onApply: (filters: Filter[], whereRaw: string) => void;
+  onApply: (filters: Filter[], whereRaw: string, logic?: FilterLogic) => void;
   onClose: () => void;
 }
 
@@ -34,8 +35,11 @@ const OPS: {
   { value: "lt", label: "<" },
   { value: "lte", label: "≤" },
   { value: "contains", labelKey: "filter.op.contains" },
+  { value: "not_contains", labelKey: "filter.op.not_contains" },
   { value: "starts_with", labelKey: "filter.op.starts_with" },
   { value: "ends_with", labelKey: "filter.op.ends_with" },
+  { value: "in", label: "IN" },
+  { value: "not_in", label: "NOT IN" },
   { value: "is_null", labelKey: "filter.op.is_null", hideValue: true },
   { value: "not_null", labelKey: "filter.op.not_null", hideValue: true },
 ];
@@ -66,6 +70,7 @@ function condsToFilters(conds: Condition[]): Filter[] {
 export function FilterBuilder({
   columns,
   filters,
+  filterLogic = "and",
   whereRaw,
   onApply,
   onClose,
@@ -74,6 +79,7 @@ export function FilterBuilder({
   const [mode, setMode] = useState<"builder" | "sql">(
     whereRaw ? "sql" : "builder"
   );
+  const [logic, setLogic] = useState<FilterLogic>(filterLogic);
   const [conds, setConds] = useState<Condition[]>(() => {
     const c = filtersToConds(filters);
     if (c.length === 0 && columns.length > 0) {
@@ -103,16 +109,17 @@ export function FilterBuilder({
 
   const apply = () => {
     if (mode === "sql") {
-      onApply([], sql.trim());
+      onApply([], sql.trim(), logic);
     } else {
-      onApply(condsToFilters(conds), "");
+      onApply(condsToFilters(conds), "", logic);
     }
   };
 
   const clearAll = () => {
     setConds([]);
     setSql("");
-    onApply([], "");
+    setLogic("and");
+    onApply([], "", "and");
   };
 
   const previewCount = useMemo(() => {
@@ -150,6 +157,25 @@ export function FilterBuilder({
         <span className="text-[11px] text-muted-foreground">
           {t("filter.count", { n: previewCount })}
         </span>
+        {mode === "builder" && conds.length > 1 && (
+          <div className="flex items-center gap-0.5 rounded-md bg-surface-muted p-0.5">
+            {(["and", "or"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setLogic(m)}
+                className={cn(
+                  "rounded px-2 py-0.5 text-[11px] font-medium uppercase",
+                  logic === m
+                    ? "bg-surface text-foreground shadow-soft"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex-1" />
         <button
           onClick={clearAll}
@@ -181,7 +207,11 @@ export function FilterBuilder({
               return (
                 <div key={c.id} className="flex items-center gap-2 text-[12px]">
                   <span className="w-10 shrink-0 text-[10.5px] uppercase tracking-wider text-muted-foreground">
-                    {i === 0 ? t("filter.where") : t("filter.and")}
+                    {i === 0
+                      ? t("filter.where")
+                      : logic === "or"
+                      ? t("filter.or")
+                      : t("filter.and")}
                   </span>
                   <select
                     value={c.column}
@@ -211,7 +241,13 @@ export function FilterBuilder({
                   <input
                     value={c.value}
                     disabled={hideValue}
-                    placeholder={hideValue ? "" : t("filter.value_placeholder")}
+                    placeholder={
+                      hideValue
+                        ? ""
+                        : c.op === "in" || c.op === "not_in"
+                        ? "a, b, c"
+                        : t("filter.value_placeholder")
+                    }
                     onChange={(e) => updateCond(c.id, { value: e.target.value })}
                     onKeyDown={(e) => {
                       if (e.nativeEvent.isComposing) return;

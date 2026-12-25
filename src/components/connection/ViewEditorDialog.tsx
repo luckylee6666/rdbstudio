@@ -3,7 +3,9 @@ import { AlertTriangle, Eye, Loader2, Save, View } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { Input, Label } from "@/components/ui/Field";
+import { CodeMirrorEditor } from "@/components/editor/CodeMirror";
 import { api, type QueryResult } from "@/lib/api";
+import { useConnections } from "@/store/connections";
 import { useT } from "@/store/i18n";
 
 interface Props {
@@ -31,6 +33,9 @@ export function ViewEditorDialog({
   const [preview, setPreview] = useState<QueryResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const driver = useConnections(
+    (s) => s.list.find((c) => c.id === connectionId)?.driver
+  );
   const t = useT();
 
   useEffect(() => {
@@ -199,14 +204,14 @@ export function ViewEditorDialog({
               {t("common.loading")}
             </div>
           ) : (
-            <textarea
-              value={selectSql}
-              onChange={(e) => setSelectSql(e.target.value)}
-              rows={8}
-              spellCheck={false}
-              placeholder="SELECT id, name FROM users WHERE active = 1"
-              className="w-full rounded-lg border border-border/80 bg-surface p-3 font-mono text-[12.5px] leading-relaxed text-foreground outline-none focus:border-brand"
-            />
+            <div className="h-52 overflow-hidden rounded-lg border border-border/80 bg-surface">
+              <CodeMirrorEditor
+                value={selectSql}
+                onChange={setSelectSql}
+                driver={driver}
+                onRun={() => void runPreview()}
+              />
+            </div>
           )}
           <p className="mt-1 text-[11.5px] text-muted-foreground">
             {t("view_editor.hint")}

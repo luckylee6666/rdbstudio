@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDownUp,
+  ArrowLeftRight,
   FileDown,
   Loader2,
   RefreshCw,
   RotateCcw,
+  Search,
+  X,
 } from "lucide-react";
 import type { TableDescription, WorkspaceTab } from "@/types";
 import { api } from "@/lib/api";
@@ -15,6 +19,8 @@ import {
   saveErPositions,
   type ErPositions,
 } from "@/components/er/ERDiagram";
+import { useTheme } from "@/components/theme/ThemeProvider";
+import { useWorkspace } from "@/store/workspace";
 import { toast } from "@/store/toasts";
 import { useT } from "@/store/i18n";
 
@@ -29,6 +35,10 @@ export function ERView({ tab }: { tab: WorkspaceTab }) {
   const [error, setError] = useState<string | null>(null);
   const [positions, setPositions] = useState<ErPositions>({});
   const [resetVersion, setResetVersion] = useState(0);
+  const [direction, setDirection] = useState<"LR" | "TB">("LR");
+  const [filterText, setFilterText] = useState("");
+  const { theme } = useTheme();
+  const openTab = useWorkspace((s) => s.openTab);
   const t = useT();
   const loadGeneration = useRef(0);
 
@@ -58,16 +68,47 @@ export function ERView({ tab }: { tab: WorkspaceTab }) {
     return () => { loadGeneration.current += 1; };
   }, [load]);
 
-  const fkCount = tables.reduce((n, t) => n + t.foreign_keys.length, 0);
+  const visibleTables = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return tables;
+    return tables.filter(
+      (tbl) =>
+        tbl.name.toLowerCase().includes(q) ||
+        tbl.columns.some((c) => c.name.toLowerCase().includes(q))
+    );
+  }, [tables, filterText]);
+
+  const fkCount = visibleTables.reduce((n, t) => n + t.foreign_keys.length, 0);
 
   const resetLayout = () => {
     saveErPositions(layoutKey, {});
     setResetVersion((v) => v + 1);
   };
 
+  const toggleDirection = () => {
+    saveErPositions(layoutKey, {});
+    setDirection((d) => (d === "LR" ? "TB" : "LR"));
+    setResetVersion((v) => v + 1);
+  };
+
+  const handleOpenTable = useCallback(
+    (tableName: string) => {
+      openTab({
+        id: `data:${connectionId}:${schema ?? ""}:${tableName}`,
+        kind: "table-data",
+        title: tableName,
+        subtitle: schema,
+        connectionId,
+        schema,
+        table: tableName,
+      });
+    },
+    [connectionId, schema, openTab]
+  );
+
   const exportSvg = async () => {
     try {
-      const svg = buildErSvg(tables, positions);
+      const svg = buildErSvg(visibleTables, positions, theme, direction);
       const savedPath = await saveTextFile(
         `${schema ?? "schema"}-er.svg`,
         svg,
@@ -90,7 +131,7 @@ export function ERView({ tab }: { tab: WorkspaceTab }) {
         </span>
         {loading && <Loader2 className="h-3 w-3 animate-spin" />}
         <span>·</span>
-        <span>{t("er.tables", { n: tables.length })}</span>
+        <span>{t("er.tables", { n: visibleTables.length })}</span>
         {totalTables != null && totalTables > tables.length && (
           <span
             className="rounded bg-warning/20 px-1.5 py-0.5 text-[10.5px] text-warning"
@@ -105,9 +146,40 @@ export function ERView({ tab }: { tab: WorkspaceTab }) {
         <span>·</span>
         <span>{t("er.relationships", { n: fkCount })}</span>
         <div className="flex-1" />
+        <div className="flex h-7 w-40 items-center gap-1 rounded-md border border-border/70 bg-surface px-2">
+          <Search className="h-3 w-3 shrink-0 text-muted-foreground" />
+          <input
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            placeholder={t("er.filter.placeholder")}
+            className="min-w-0 flex-1 border-0 bg-transparent text-[11.5px] text-foreground outline-none placeholder:text-muted-foreground/60"
+          />
+          {filterText && (
+            <button
+              type="button"
+              onClick={() => setFilterText("")}
+              className="grid h-4 w-4 shrink-0 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+        <button
+          onClick={toggleDirection}
+          disabled={visibleTables.length === 0}
+          title={t("er.direction")}
+          className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 hover:bg-accent hover:text-foreground disabled:opacity-40"
+        >
+          {direction === "LR" ? (
+            <ArrowLeftRight className="h-3 w-3" />
+          ) : (
+            <ArrowDownUp className="h-3 w-3" />
+          )}
+          <span>{direction}</span>
+        </button>
         <button
           onClick={resetLayout}
-          disabled={tables.length === 0}
+          disabled={visibleTables.length === 0}
           className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 hover:bg-accent hover:text-foreground disabled:opacity-40"
         >
           <RotateCcw className="h-3 w-3" />
@@ -115,7 +187,7 @@ export function ERView({ tab }: { tab: WorkspaceTab }) {
         </button>
         <button
           onClick={() => void exportSvg()}
-          disabled={tables.length === 0}
+          disabled={visibleTables.length === 0}
           className="flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 hover:bg-accent hover:text-foreground disabled:opacity-40"
         >
           <FileDown className="h-3 w-3" />
@@ -154,10 +226,12 @@ export function ERView({ tab }: { tab: WorkspaceTab }) {
           </div>
         ) : (
           <ERDiagram
-            tables={tables}
-            layoutKey={layoutKey}
+            tables={visibleTables}
+            layoutKey={filterText.trim() ? undefined : layoutKey}
             layoutResetVersion={resetVersion}
+            direction={direction}
             onPositionsChange={setPositions}
+            onOpenTable={handleOpenTable}
           />
         )}
       </div>

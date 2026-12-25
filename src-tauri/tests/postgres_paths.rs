@@ -56,6 +56,7 @@ fn table_query(table: &str) -> TableQuery {
         order_by: None,
         order_by_multi: vec![],
         filters: vec![],
+        filter_logic: Default::default(),
         where_raw: None,
     }
 }

@@ -35,11 +35,13 @@ export function NavicatImportDialog({
   open,
   preview,
   fileName,
+  title,
   onClose,
 }: {
   open: boolean;
   preview: NavicatImportPreview | null;
   fileName: string;
+  title?: string;
   onClose: () => void;
 }) {
   const list = useConnections((state) => state.list);
@@ -149,7 +151,7 @@ export function NavicatImportDialog({
       open={open}
       onClose={onClose}
       closeDisabled={importing}
-      title={t("conn.navicat.title")}
+      title={title ?? t("conn.navicat.title")}
       closeLabel={t("common.close")}
       width={640}
       footer={

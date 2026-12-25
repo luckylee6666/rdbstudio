@@ -270,3 +270,115 @@ export function quoteIdent(driver: DriverKind, name: string): string {
   if (driver === "mysql") return `\`${name.replace(/`/g, "``")}\``;
   return `"${name.replace(/"/g, '""')}"`;
 }
+
+// Compress a SQL script to a compact single-line representation by stripping
+// comments and collapsing unquoted whitespace while keeping string literals,
+// quoted identifiers, and PostgreSQL dollar-quoted blocks untouched.
+export function minifySql(input: string): string {
+  let out = "";
+  let i = 0;
+  const n = input.length;
+  let pendingSpace = false;
+
+  const pushSpace = () => {
+    if (out.length > 0 && !out.endsWith(" ")) {
+      pendingSpace = true;
+    }
+  };
+
+  const flushSpace = () => {
+    if (pendingSpace) {
+      out += " ";
+      pendingSpace = false;
+    }
+  };
+
+  while (i < n) {
+    const ch = input[i];
+    const next = i + 1 < n ? input[i + 1] : "";
+
+    // Line comment `-- ...`
+    if (ch === "-" && next === "-") {
+      pushSpace();
+      i += 2;
+      while (i < n && input[i] !== "\n") i++;
+      continue;
+    }
+
+    // Block comment `/* ... */` (supports nested block comments)
+    if (ch === "/" && next === "*") {
+      pushSpace();
+      i += 2;
+      let depth = 1;
+      while (i < n && depth > 0) {
+        if (input[i] === "/" && input[i + 1] === "*") {
+          depth++;
+          i += 2;
+        } else if (input[i] === "*" && input[i + 1] === "/") {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      continue;
+    }
+
+    // PostgreSQL dollar-quoted string `$tag$...$tag$`
+    if (ch === "$") {
+      const opened = tryDollarQuote(input, i);
+      if (opened) {
+        flushSpace();
+        const delim = `$${opened.tag}$`;
+        const closeIdx = input.indexOf(delim, opened.contentStart);
+        if (closeIdx === -1) {
+          out += input.slice(i);
+          break;
+        }
+        out += input.slice(i, closeIdx + delim.length);
+        i = closeIdx + delim.length;
+        continue;
+      }
+    }
+
+    // Single, double, or backtick quoted strings/identifiers
+    if (ch === "'" || ch === '"' || ch === "`") {
+      flushSpace();
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < n) {
+        const c = input[i];
+        out += c;
+        if (c === "\\" && quote !== "`" && i + 1 < n) {
+          out += input[i + 1];
+          i += 2;
+          continue;
+        }
+        if (c === quote) {
+          if (input[i + 1] === quote) {
+            out += quote;
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      pushSpace();
+      i++;
+      continue;
+    }
+
+    flushSpace();
+    out += ch;
+    i++;
+  }
+
+  return out.trim();
+}

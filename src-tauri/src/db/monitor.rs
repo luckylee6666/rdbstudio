@@ -47,9 +47,7 @@ pub async fn server_monitor_snapshot(pool: &DbPool) -> AppResult<ServerMonitorSn
         DbPool::Iotdb(_) => Err(AppError::msg(
             "server monitoring is not supported for IoTDB",
         )),
-        DbPool::Mongo(_) => Err(AppError::msg(
-            "server monitoring is not supported for MongoDB",
-        )),
+        DbPool::Mongo(h) => snapshot_mongo(h, server_version).await,
         DbPool::Sqlite(p) => snapshot_sqlite(p, server_version).await,
     }
 }
@@ -112,9 +110,14 @@ pub async fn kill_server_process(
         DbPool::Iotdb(_) => Err(AppError::msg(
             "server process control is not supported for IoTDB",
         )),
-        DbPool::Mongo(_) => Err(AppError::msg(
-            "server process control is not supported for MongoDB",
-        )),
+        DbPool::Mongo(h) => {
+            let op_id = i64::try_from(pid)
+                .map_err(|_| AppError::msg(format!("MongoDB opid out of range: {pid}")))?;
+            let _ = cancel_only;
+            h.admin_command(mongodb::bson::doc! { "killOp": 1, "op": op_id })
+                .await?;
+            Ok(())
+        }
         DbPool::Sqlite(_) => Err(AppError::msg(
             "SQLite is an embedded file database and has no remote server sessions to terminate",
         )),
@@ -511,6 +514,146 @@ async fn snapshot_sqlite(
     })
 }
 
+fn bson_i64(doc: &mongodb::bson::Document, key: &str) -> Option<i64> {
+    doc.get(key).and_then(|v| match v {
+        mongodb::bson::Bson::Int32(n) => Some(*n as i64),
+        mongodb::bson::Bson::Int64(n) => Some(*n),
+        mongodb::bson::Bson::Double(n) if n.is_finite() => Some(*n as i64),
+        _ => None,
+    })
+}
+
+pub fn parse_mongo_current_op(doc: &mongodb::bson::Document) -> Vec<ServerProcess> {
+    let Ok(inprog) = doc.get_array("inprog") else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(inprog.len());
+    for entry in inprog {
+        let Some(op) = entry.as_document() else {
+            continue;
+        };
+        let Some(opid) = bson_i64(op, "opid") else {
+            continue;
+        };
+        let command_doc = op.get_document("command").ok();
+        let is_current_op = command_doc
+            .map(|c| c.contains_key("currentOp"))
+            .unwrap_or(false);
+        let ns = op.get_str("ns").ok().filter(|s| !s.is_empty());
+        let db_name = ns
+            .and_then(|s| s.split('.').next())
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        let op_type = op.get_str("op").ok().map(String::from);
+        let client = op.get_str("client").ok().map(String::from);
+        let active = op.get_bool("active").unwrap_or(false);
+        let waiting = op.get_bool("waitingForLock").unwrap_or(false);
+        let secs = bson_i64(op, "secs_running");
+        let query = command_doc
+            .and_then(|c| {
+                serde_json::to_string(&mongodb::bson::Bson::Document(c.clone()).into_relaxed_extjson())
+                    .ok()
+            })
+            .or_else(|| ns.map(String::from));
+        out.push(ServerProcess {
+            id: opid.to_string(),
+            user: op
+                .get_document("effectiveUsers")
+                .ok()
+                .and_then(|u| u.get_str("user").ok().map(String::from)),
+            database: db_name,
+            client,
+            state: Some(if active { "active".into() } else { "idle".into() }),
+            command: op_type,
+            duration_sec: secs,
+            wait_info: if waiting {
+                Some("waitingForLock".into())
+            } else {
+                None
+            },
+            query,
+            is_self: is_current_op,
+            killable: !is_current_op,
+        });
+    }
+    out
+}
+
+async fn snapshot_mongo(
+    h: &crate::db::mongodb::MongoHandle,
+    server_version: String,
+) -> AppResult<ServerMonitorSnapshot> {
+    let mut metrics = Vec::new();
+    let status = h
+        .admin_command(mongodb::bson::doc! { "serverStatus": 1 })
+        .await;
+    if let Ok(doc) = &status {
+        if let Ok(conns) = doc.get_document("connections") {
+            if let Some(cur) = bson_i64(conns, "current") {
+                metrics.push(MonitorMetric {
+                    key: "connections_current".into(),
+                    label: "Connections".into(),
+                    value: cur.to_string(),
+                });
+            }
+            if let Some(avail) = bson_i64(conns, "available") {
+                metrics.push(MonitorMetric {
+                    key: "connections_available".into(),
+                    label: "Available".into(),
+                    value: avail.to_string(),
+                });
+            }
+        }
+        if let Ok(mem) = doc.get_document("mem") {
+            if let Some(res) = bson_i64(mem, "resident") {
+                metrics.push(MonitorMetric {
+                    key: "mem_resident".into(),
+                    label: "Resident Mem".into(),
+                    value: format!("{res} MB"),
+                });
+            }
+        }
+        if let Some(uptime) = bson_i64(doc, "uptime") {
+            metrics.push(MonitorMetric {
+                key: "uptime".into(),
+                label: "Uptime (s)".into(),
+                value: uptime.to_string(),
+            });
+        }
+        if let Ok(ops) = doc.get_document("opcounters") {
+            let total: i64 = ["insert", "query", "update", "delete", "command"]
+                .iter()
+                .filter_map(|k| bson_i64(ops, k))
+                .sum();
+            metrics.push(MonitorMetric {
+                key: "opcounters_total".into(),
+                label: "Operations".into(),
+                value: total.to_string(),
+            });
+        }
+    }
+
+    let cur_op = h
+        .admin_command(mongodb::bson::doc! { "currentOp": 1 })
+        .await;
+    let processes = match cur_op {
+        Ok(d) => parse_mongo_current_op(&d),
+        Err(err) => {
+            if status.is_err() {
+                return Err(err);
+            }
+            Vec::new()
+        }
+    };
+
+    Ok(ServerMonitorSnapshot {
+        driver: DriverKind::Mongodb,
+        server_version,
+        metrics,
+        processes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,5 +678,39 @@ mod tests {
         assert!(list[1].killable);
         assert_eq!(list[1].state.as_deref(), Some("idle"));
         assert_eq!(list[1].wait_info.as_deref(), Some("idle 12s"));
+    }
+
+    #[test]
+    fn parse_mongo_current_op_extracts_active_ops_and_flags_self() {
+        let doc = mongodb::bson::doc! {
+            "inprog": [
+                {
+                    "opid": 101_i64,
+                    "active": true,
+                    "secs_running": 4_i64,
+                    "op": "query",
+                    "ns": "shop.orders",
+                    "client": "127.0.0.1:54321",
+                    "waitingForLock": true,
+                    "command": { "find": "orders" }
+                },
+                {
+                    "opid": 102_i64,
+                    "active": true,
+                    "op": "command",
+                    "ns": "admin.$cmd",
+                    "command": { "currentOp": 1 }
+                }
+            ]
+        };
+        let ops = parse_mongo_current_op(&doc);
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0].id, "101");
+        assert_eq!(ops[0].database.as_deref(), Some("shop"));
+        assert_eq!(ops[0].duration_sec, Some(4));
+        assert_eq!(ops[0].wait_info.as_deref(), Some("waitingForLock"));
+        assert!(ops[0].killable);
+        assert!(ops[1].is_self);
+        assert!(!ops[1].killable);
     }
 }

@@ -26,14 +26,25 @@ pub enum FilterOp {
     Eq,
     Neq,
     Contains,
+    NotContains,
     StartsWith,
     EndsWith,
     Gt,
     Gte,
     Lt,
     Lte,
+    In,
+    NotIn,
     IsNull,
     NotNull,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FilterLogic {
+    #[default]
+    And,
+    Or,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -62,6 +73,8 @@ pub struct TableQuery {
     pub order_by_multi: Vec<OrderBy>,
     #[serde(default)]
     pub filters: Vec<Filter>,
+    #[serde(default)]
+    pub filter_logic: FilterLogic,
     /// Raw WHERE clause (without the WHERE keyword). If present, filters are ignored.
     #[serde(default)]
     pub where_raw: Option<String>,
@@ -191,7 +204,7 @@ fn looks_numeric(s: &str) -> bool {
     !t.is_empty() && t.parse::<f64>().is_ok_and(|v| v.is_finite())
 }
 
-fn build_where(driver: DriverKind, filters: &[Filter]) -> AppResult<Where> {
+fn build_where(driver: DriverKind, filters: &[Filter], logic: FilterLogic) -> AppResult<Where> {
     if filters.is_empty() {
         return Ok(Where {
             sql: String::new(),
@@ -205,6 +218,42 @@ fn build_where(driver: DriverKind, filters: &[Filter]) -> AppResult<Where> {
         match f.op {
             FilterOp::IsNull => parts.push(format!("{} IS NULL", col)),
             FilterOp::NotNull => parts.push(format!("{} IS NOT NULL", col)),
+            FilterOp::In | FilterOp::NotIn => {
+                let raw = f
+                    .value
+                    .clone()
+                    .ok_or_else(|| AppError::msg("filter value required"))?;
+                let items: Vec<String> = raw
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+                if items.is_empty() {
+                    return Err(AppError::msg(
+                        "IN filter requires at least one comma-separated value",
+                    ));
+                }
+                if items.len() > 200 {
+                    return Err(AppError::msg("IN filter supports at most 200 values"));
+                }
+                let mut phs = Vec::with_capacity(items.len());
+                for item in items {
+                    phs.push(placeholder(driver, values.len() + 1));
+                    values.push(item);
+                }
+                let kw = if matches!(f.op, FilterOp::In) {
+                    "IN"
+                } else {
+                    "NOT IN"
+                };
+                parts.push(format!(
+                    "{} {} ({})",
+                    cast_as_text(driver, &col),
+                    kw,
+                    phs.join(", ")
+                ));
+            }
             _ => {
                 let raw = f
                     .value
@@ -255,10 +304,13 @@ fn build_where(driver: DriverKind, filters: &[Filter]) -> AppResult<Where> {
                             values.push(raw);
                         }
                     }
-                    FilterOp::Contains | FilterOp::StartsWith | FilterOp::EndsWith => {
+                    FilterOp::Contains
+                    | FilterOp::NotContains
+                    | FilterOp::StartsWith
+                    | FilterOp::EndsWith => {
                         let escaped = like_escape(&raw);
                         let pat = match f.op {
-                            FilterOp::Contains => format!("%{escaped}%"),
+                            FilterOp::Contains | FilterOp::NotContains => format!("%{escaped}%"),
                             FilterOp::StartsWith => format!("{escaped}%"),
                             FilterOp::EndsWith => format!("%{escaped}"),
                             _ => unreachable!(),
@@ -270,21 +322,33 @@ fn build_where(driver: DriverKind, filters: &[Filter]) -> AppResult<Where> {
                             DriverKind::Mysql => "\\\\",
                             _ => "\\",
                         };
+                        let kw = if matches!(f.op, FilterOp::NotContains) {
+                            "NOT LIKE"
+                        } else {
+                            "LIKE"
+                        };
                         parts.push(format!(
-                            "{} LIKE {} ESCAPE '{}'",
+                            "{} {} {} ESCAPE '{}'",
                             cast_as_text(driver, &col),
+                            kw,
                             ph,
                             esc
                         ));
                         values.push(pat);
                     }
-                    FilterOp::IsNull | FilterOp::NotNull => unreachable!(),
+                    FilterOp::IsNull | FilterOp::NotNull | FilterOp::In | FilterOp::NotIn => {
+                        unreachable!()
+                    }
                 }
             }
         }
     }
+    let joiner = match logic {
+        FilterLogic::And => " AND ",
+        FilterLogic::Or => " OR ",
+    };
     Ok(Where {
-        sql: format!(" WHERE {}", parts.join(" AND ")),
+        sql: format!(" WHERE {}", parts.join(joiner)),
         values,
     })
 }
@@ -310,7 +374,7 @@ async fn fetch_with_mode(
             sql: format!(" WHERE {}", raw),
             values: vec![],
         },
-        None => build_where(driver, &q.filters)?,
+        None => build_where(driver, &q.filters, q.filter_logic)?,
     };
     let mut order_keys: Vec<&OrderBy> = Vec::new();
     if let Some(o) = &q.order_by {
@@ -396,7 +460,7 @@ async fn count_with_mode(pool: &DbPool, q: &TableQuery, readonly: bool) -> AppRe
             sql: format!(" WHERE {}", raw),
             values: vec![],
         },
-        None => build_where(driver, &q.filters)?,
+        None => build_where(driver, &q.filters, q.filter_logic)?,
     };
     let sql = format!("SELECT count(*) FROM {}{}", target, w.sql);
     if readonly && raw_where.is_some()
@@ -1317,6 +1381,7 @@ mod tests {
                 op: FilterOp::Eq,
                 value: Some("12".into()),
             }],
+            FilterLogic::And,
         )
         .unwrap();
         assert_eq!(w.sql, " WHERE CAST(\"id\" AS TEXT) = $1");
@@ -1332,6 +1397,7 @@ mod tests {
                 op: FilterOp::Gt,
                 value: Some("9".into()),
             }],
+            FilterLogic::And,
         )
         .unwrap();
         assert_eq!(
@@ -1351,6 +1417,7 @@ mod tests {
                 op: FilterOp::Contains,
                 value: Some("50%".into()),
             }],
+            FilterLogic::And,
         )
         .unwrap();
         assert_eq!(
@@ -1381,10 +1448,61 @@ mod tests {
                 op: FilterOp::Contains,
                 value: Some("a%b".into()),
             }],
+            FilterLogic::And,
         )
         .unwrap();
         assert!(w.sql.contains("LIKE ? ESCAPE '\\'"));
         assert_eq!(w.values, vec![r"%a\%b%"]);
+    }
+
+    #[test]
+    fn build_where_supports_not_contains_in_not_in_and_or_logic() {
+        let w = build_where(
+            DriverKind::Postgres,
+            &[
+                Filter {
+                    column: "status".into(),
+                    op: FilterOp::In,
+                    value: Some("open, pending, closed".into()),
+                },
+                Filter {
+                    column: "note".into(),
+                    op: FilterOp::NotContains,
+                    value: Some("100%".into()),
+                },
+            ],
+            FilterLogic::Or,
+        )
+        .unwrap();
+        assert_eq!(
+            w.sql,
+            " WHERE CAST(\"status\" AS TEXT) IN ($1, $2, $3) OR CAST(\"note\" AS TEXT) NOT LIKE $4 ESCAPE '\\'"
+        );
+        assert_eq!(w.values, vec!["open", "pending", "closed", r"%100\%%"]);
+
+        let not_in = build_where(
+            DriverKind::Mysql,
+            &[Filter {
+                column: "code".into(),
+                op: FilterOp::NotIn,
+                value: Some("a,b".into()),
+            }],
+            FilterLogic::And,
+        )
+        .unwrap();
+        assert_eq!(not_in.sql, " WHERE CAST(`code` AS CHAR) NOT IN (?, ?)");
+        assert_eq!(not_in.values, vec!["a", "b"]);
+
+        assert!(build_where(
+            DriverKind::Sqlite,
+            &[Filter {
+                column: "code".into(),
+                op: FilterOp::In,
+                value: Some(" , ".into()),
+            }],
+            FilterLogic::And,
+        )
+        .is_err());
     }
 
     #[test]
@@ -1439,6 +1557,7 @@ mod tests {
             order_by: None,
             order_by_multi: vec![],
             filters: vec![],
+            filter_logic: FilterLogic::And,
             where_raw: Some("1=1; DELETE FROM t".into()),
         };
         assert!(fetch_readonly(&db, &q).await.is_err());

@@ -19,6 +19,7 @@ pub enum ExportFormat {
     Csv,
     Json,
     Sql,
+    Xlsx,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +159,68 @@ pub async fn export_table(
         })
         .unwrap_or_default();
 
+    if matches!(opts.format, ExportFormat::Xlsx) {
+        drop(w);
+        let mut xlsx = crate::db::xlsx_writer::XlsxSheetWriter::new(table, opts.include_header);
+        loop {
+            let q = TableQuery {
+                schema: schema.map(String::from),
+                table: table.to_string(),
+                limit: batch_size,
+                offset,
+                order_by: None,
+                order_by_multi: order_by.clone(),
+                filters: vec![],
+                filter_logic: data::FilterLogic::And,
+                where_raw: None,
+            };
+            let r = data::fetch(pool, &q).await?;
+            if first && !r.columns.is_empty() {
+                let headers: Vec<String> = r.columns.iter().map(|c| c.name.clone()).collect();
+                xlsx.write_header(&headers);
+                first = false;
+            }
+            if r.rows.is_empty() {
+                break;
+            }
+            let col_masks: Vec<Option<MaskKind>> = r
+                .columns
+                .iter()
+                .map(|c| opts.column_masks.get(&c.name).copied())
+                .collect();
+            for row in &r.rows {
+                let masked: Vec<serde_json::Value> = row
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, v)| match col_masks.get(idx).copied().flatten() {
+                        Some(mask) => apply_mask(v, mask),
+                        None => v.clone(),
+                    })
+                    .collect();
+                xlsx.write_row(&masked);
+            }
+            rows += r.rows.len() as u64;
+            if r.rows.len() < batch_size as usize {
+                break;
+            }
+            offset = offset
+                .checked_add(batch_size)
+                .ok_or_else(|| AppError::msg("export offset exceeds supported range"))?;
+        }
+        let out_file = xlsx.finish(staged.reopen()?)?;
+        out_file.sync_all()?;
+        drop(out_file);
+        let size = staged.as_file().metadata()?.len();
+        staged
+            .persist(&destination)
+            .map_err(|error| AppError::msg(format!("failed to save export: {}", error.error)))?;
+        return Ok(ExportReport {
+            rows_written: rows,
+            bytes: size,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        });
+    }
+
     if !matches!(opts.format, ExportFormat::Sql) || opts.include_data {
         if let ExportFormat::Json = opts.format {
             w.write_all(b"[\n")?
@@ -172,6 +235,7 @@ pub async fn export_table(
                 order_by: None,
                 order_by_multi: order_by.clone(),
                 filters: vec![],
+                filter_logic: data::FilterLogic::And,
                 where_raw: None,
             };
             let r = data::fetch(pool, &q).await?;
@@ -227,7 +291,40 @@ fn resolved_export_destination(path: &Path) -> AppResult<PathBuf> {
     ))
 }
 
-async fn export_destination(pool: &DbPool, path: &Path) -> AppResult<PathBuf> {
+pub fn export_result_xlsx(
+    path: &str,
+    sheet_name: &str,
+    columns: &[String],
+    rows: &[Vec<serde_json::Value>],
+) -> AppResult<ExportReport> {
+    let start = std::time::Instant::now();
+    let destination = resolved_export_destination(Path::new(path))?;
+    let parent = destination
+        .parent()
+        .ok_or_else(|| AppError::msg("export path has no parent directory"))?;
+    let staged = tempfile::Builder::new()
+        .prefix(".rdbstudio-result-xlsx-")
+        .tempfile_in(parent)?;
+    let mut xlsx = crate::db::xlsx_writer::XlsxSheetWriter::new(sheet_name, true);
+    xlsx.write_header(columns);
+    for row in rows {
+        xlsx.write_row(row);
+    }
+    let out_file = xlsx.finish(staged.reopen()?)?;
+    out_file.sync_all()?;
+    drop(out_file);
+    let size = staged.as_file().metadata()?.len();
+    staged
+        .persist(&destination)
+        .map_err(|error| AppError::msg(format!("failed to save export: {}", error.error)))?;
+    Ok(ExportReport {
+        rows_written: rows.len() as u64,
+        bytes: size,
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    })
+}
+
+pub(crate) async fn export_destination(pool: &DbPool, path: &Path) -> AppResult<PathBuf> {
     let destination = resolved_export_destination(path)?;
     let DbPool::Sqlite(sqlite) = pool else {
         return Ok(destination);
@@ -382,6 +479,9 @@ fn write_rows(
                 let line = format!("INSERT INTO {} ({}) VALUES ({});\n", target, col_list, vals);
                 w.write_all(line.as_bytes())?;
             }
+        }
+        ExportFormat::Xlsx => {
+            unreachable!("Xlsx exports are written by XlsxSheetWriter before write_rows")
         }
     }
     Ok(())

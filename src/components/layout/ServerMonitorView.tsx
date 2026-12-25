@@ -26,7 +26,16 @@ export function ServerMonitorView({
   initialConnectionId?: string;
 }) {
   const { list: profiles, status } = useConnections();
-  const list = useMemo(() => profiles.filter(c => isRelationalDriver(c.driver) || c.driver === "redis"), [profiles]);
+  const list = useMemo(
+    () =>
+      profiles.filter(
+        (c) =>
+          isRelationalDriver(c.driver) ||
+          c.driver === "redis" ||
+          c.driver === "mongodb"
+      ),
+    [profiles]
+  );
   const [connId, setConnId] = useState<string>(() => {
     if (list.some(c => c.id === initialConnectionId)) return initialConnectionId!;
     const connected = list.find((c) => status[c.id] === "connected");
@@ -89,7 +98,10 @@ export function ServerMonitorView({
       setLoading(false);
       const { list: allProfiles, status: latestStatus } = useConnections.getState();
       const supported = allProfiles.filter(
-        (c) => isRelationalDriver(c.driver) || c.driver === "redis"
+        (c) =>
+          isRelationalDriver(c.driver) ||
+          c.driver === "redis" ||
+          c.driver === "mongodb"
       );
       const connected = supported.find((c) => latestStatus[c.id] === "connected");
       setConnId(connected?.id ?? supported[0]?.id ?? "");

@@ -145,6 +145,7 @@ async fn fetch_with_filter_and_order_returns_subset() {
             op: FilterOp::Gte,
             value: Some("25".into()),
         }],
+        filter_logic: Default::default(),
         where_raw: None,
     };
     let r = data::fetch(&pool, &q).await.expect("fetch");

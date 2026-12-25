@@ -324,6 +324,9 @@ function ShortcutList() {
     { keys: `${mod}K`, label: t("settings.shortcut.palette") },
     { keys: `${mod}T`, label: t("settings.shortcut.new_tab") },
     { keys: `${mod}W`, label: t("settings.shortcut.close_tab") },
+    { keys: `${mod}1–9`, label: t("settings.shortcut.switch_tab") },
+    { keys: `${mod}B`, label: t("settings.shortcut.sidebar") },
+    { keys: `${mod}/`, label: t("settings.shortcut.theme") },
     { keys: `${mod}F`, label: t("settings.shortcut.find") },
     { keys: "Esc", label: t("settings.shortcut.escape") },
   ];

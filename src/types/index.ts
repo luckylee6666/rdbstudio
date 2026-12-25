@@ -97,14 +97,19 @@ export type FilterOp =
   | "eq"
   | "neq"
   | "contains"
+  | "not_contains"
   | "starts_with"
   | "ends_with"
   | "gt"
   | "gte"
   | "lt"
   | "lte"
+  | "in"
+  | "not_in"
   | "is_null"
   | "not_null";
+
+export type FilterLogic = "and" | "or";
 
 export interface Filter {
   column: string;
@@ -124,6 +129,7 @@ export interface TableQuery {
   offset: number;
   order_by?: OrderBy;
   filters: Filter[];
+  filter_logic?: FilterLogic;
   where_raw?: string;
 }
 
@@ -211,7 +217,25 @@ export interface AlterPlan {
   warnings: string[];
 }
 
-export type ExportFormat = "csv" | "json" | "sql";
+export type ExportFormat = "csv" | "json" | "sql" | "xlsx";
+
+export type DictionaryFormat = "markdown" | "html";
+
+export interface DictionaryReport {
+  tables_documented: number;
+  views_documented: number;
+  objects_documented: number;
+  bytes: number;
+  elapsed_ms: number;
+}
+
+export interface MongoIndexInfo {
+  name: string;
+  keys: string;
+  unique: boolean;
+  sparse: boolean;
+  ttl_seconds?: number | null;
+}
 
 export type MaskKind =
   | "email"

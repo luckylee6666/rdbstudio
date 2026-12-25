@@ -16,6 +16,7 @@ import type {
   Edit,
   EditBatch,
   Filter,
+  FilterLogic,
   OrderBy,
   TableQuery,
   WorkspaceTab,
@@ -106,6 +107,7 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
   const [page, setPage] = useState(0);
   const [order, setOrder] = useState<OrderBy | undefined>();
   const [filters, setFilters] = useState<Filter[]>(tab.initialFilters ?? []);
+  const [filterLogic, setFilterLogic] = useState<FilterLogic>("and");
   const [whereRaw, setWhereRaw] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -143,6 +145,7 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
     setPage(0);
     setOrder(undefined);
     setFilters(tab.initialFilters ?? []);
+    setFilterLogic("and");
     setWhereRaw("");
     setPending(new Map());
     setPreview(null);
@@ -224,9 +227,10 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
       offset,
       order_by: order,
       filters,
+      ...(filterLogic === "or" ? { filter_logic: "or" } : {}),
       where_raw: whereRaw || undefined,
     }),
-    [schema, table, order, filters, whereRaw, pageSize]
+    [schema, table, order, filters, filterLogic, whereRaw, pageSize]
   );
 
   const load = useCallback(
@@ -305,6 +309,7 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
     setRowCount(null);
     void api.countTableRows(connectionId, {
       schema, table, filters: JSON.parse(filterKey) as Filter[],
+      ...(filterLogic === "or" ? { filter_logic: "or" } : {}),
       where_raw: whereRaw || undefined, limit: 1, offset: 0,
     }).then((total) => {
       if (current) setRowCount(total);
@@ -314,13 +319,13 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
     return () => { current = false; };
     // The translated toast does not change the database count identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connectionId, schema, table, filterKey, whereRaw, countRevision]);
+  }, [connectionId, schema, table, filterKey, filterLogic, whereRaw, countRevision]);
 
   useEffect(() => {
     void load(0);
     return () => { loadGen.current += 1; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connectionId, table, schema, order, filterKey, whereRaw, pageSize]);
+  }, [connectionId, table, schema, order, filterKey, filterLogic, whereRaw, pageSize]);
 
   const gridRows: GridRow[] = useMemo(() => {
     const ambiguousNoPk = pkCols.length === 0 ? duplicateNoPkRowKeys(rows) : new Set<string>();
@@ -387,9 +392,45 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
     });
   };
 
-  const applyFilter = (next: Filter[], nextRaw: string) => {
+  const applyFilter = (next: Filter[], nextRaw: string, nextLogic?: FilterLogic) => {
     setFilters(next);
     setWhereRaw(nextRaw);
+    if (nextLogic) setFilterLogic(nextLogic);
+  };
+
+  const onQuickFilter = (
+    column: string,
+    op: "eq" | "neq" | "is_null" | "not_null",
+    value?: string
+  ) => {
+    setWhereRaw("");
+    setFilters((prev) => [...prev, { column, op, value }]);
+    setShowFilter(true);
+  };
+
+  const onDuplicateRow = (values: unknown[]) => {
+    if (!editable) return;
+    const key = `insert:${crypto.randomUUID()}`;
+    const singleIntPk =
+      pkCols.length === 1 && /int|serial/i.test(pkCols[0].data_type)
+        ? pkCols[0].name
+        : null;
+    const cloned: Record<string, unknown> = {};
+    columns.forEach((col, idx) => {
+      if (singleIntPk && col.name === singleIntPk) return;
+      const v = values[idx];
+      if (v !== undefined) {
+        cloned[col.name] =
+          isBinaryType(col.data_type) && typeof v === "string"
+            ? { $binary: v }
+            : v;
+      }
+    });
+    setPending((prev) => {
+      const next = new Map(prev);
+      next.set(key, { kind: "insert", rowKey: key, values: cloned });
+      return next;
+    });
   };
 
   const onCellEdit = (rowKey: string, colIndex: number, value: unknown) => {
@@ -540,7 +581,27 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
   const totalPages = rowCount != null ? Math.max(1, Math.ceil(rowCount / pageSize)) : null;
 
   return (
-    <div className="flex h-full flex-col">
+    <div
+      className="flex h-full flex-col outline-none"
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+          if (pendingCount > 0 && !applying) {
+            e.preventDefault();
+            void apply();
+          }
+        } else if (
+          ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "r") ||
+          e.key === "F5"
+        ) {
+          const el = document.activeElement as HTMLElement | null;
+          if (!el?.closest("input, textarea, select")) {
+            e.preventDefault();
+            hardRefresh();
+          }
+        }
+      }}
+    >
       <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-1 border-b border-border/70 bg-surface/30 px-3 py-1">
         <ToolbarBtn onClick={hardRefresh} icon={RefreshCw} label={t("table.toolbar.refresh")} />
         <ToolbarBtn
@@ -615,6 +676,7 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
         <FilterBuilder
           columns={columns}
           filters={filters}
+          filterLogic={filterLogic}
           whereRaw={whereRaw}
           onApply={applyFilter}
           onClose={() => setShowFilter(false)}
@@ -652,6 +714,8 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
             onCellEdit={onCellEdit}
             onRowRevert={onRowRevert}
             onRowDelete={onRowDelete}
+            onQuickFilter={onQuickFilter}
+            onDuplicateRow={onDuplicateRow}
             onOpenForm={(rowKey) => {
               setFormRowKey(rowKey);
               setFormView(true);

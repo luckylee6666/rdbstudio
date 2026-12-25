@@ -14,6 +14,7 @@ import {
   ListStart,
   ListTree,
   Loader2,
+  Minimize2,
   Pin,
   Play,
   RotateCcw,
@@ -38,9 +39,11 @@ import { DataGrid, type GridColumn } from "@/components/grid/DataGrid";
 import { ContextMenu, type MenuEntry } from "@/components/ui/ContextMenu";
 import { saveTextFile, toCSV } from "@/lib/csv";
 import { toInsertSql, toJSONRows } from "@/lib/rowcopy";
+import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   explainWrap,
   isReadOnlyStatement,
+  minifySql,
   splitRedisCommands,
 } from "@/lib/sql";
 import { getSchemaColumns, setSchemaColumns } from "@/lib/schemaCache";
@@ -189,6 +192,50 @@ export function QueryEditorView({ tab }: { tab: WorkspaceTab }) {
   );
   const [moreMenu, setMoreMenu] = useState<{ x: number; y: number } | null>(null);
   const [connectingTarget, setConnectingTarget] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const [resultPct, setResultPct] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("rdb:queryResultPct"));
+      if (Number.isFinite(saved) && saved >= 18 && saved <= 75) return saved;
+    } catch {
+      /* ignore */
+    }
+    return 40;
+  });
+  const splitCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => { splitCleanupRef.current?.(); }, []);
+  const startSplitDrag = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    splitCleanupRef.current?.();
+    const host = splitContainerRef.current;
+    if (!host) return;
+    const rect = host.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    let latestPct = resultPct;
+    const onMove = (ev: MouseEvent) => {
+      const fromBottom = rect.bottom - ev.clientY;
+      latestPct = Math.round(Math.min(75, Math.max(18, (fromBottom / rect.height) * 100)));
+      setResultPct(latestPct);
+    };
+    const cleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("blur", cleanup);
+      if (splitCleanupRef.current === cleanup) splitCleanupRef.current = null;
+    };
+    const onUp = () => {
+      try {
+        localStorage.setItem("rdb:queryResultPct", String(latestPct));
+      } catch {
+        /* ignore */
+      }
+      cleanup();
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("blur", cleanup);
+    splitCleanupRef.current = cleanup;
+  }, [resultPct]);
   const toolbarRef = useRef<HTMLDivElement>(null);
   // Below this width the toolbar collapses secondary labels to icons instead
   // of letting flex items squash their text into vertical stacks.
@@ -522,6 +569,7 @@ export function QueryEditorView({ tab }: { tab: WorkspaceTab }) {
           });
       } finally {
         if (runSessionRef.current === session) runSessionRef.current = null;
+        window.dispatchEvent(new Event("history-updated"));
         void api.editorSessionStatus(tab.id).then((next) => { if (next) { setSessionStatus(next); if (next.needs_reset) setBackendNeedsReset(true); } }).catch(() => {});
       }
     },
@@ -628,10 +676,33 @@ export function QueryEditorView({ tab }: { tab: WorkspaceTab }) {
     });
   }, []);
 
-  const onExport = async (format: "csv" | "json" | "sql") => {
+  const onExport = async (format: "csv" | "json" | "sql" | "xlsx") => {
     if (state.kind !== "ok" || state.result.rows.length === 0) return;
     const names = state.result.columns.map((c) => c.name);
     const base = (tab.title || "result").replace(/[^\w.-]+/g, "_");
+    if (format === "xlsx") {
+      try {
+        const picked = await saveDialog({
+          defaultPath: `${base}.xlsx`,
+          filters: [{ name: "Excel", extensions: ["xlsx"] }],
+        });
+        if (typeof picked !== "string" || !picked) return;
+        const report = await api.exportResultXlsx(picked, names, state.result.rows, base);
+        toast.success(
+          t("export.done.summary", {
+            rows: report.rows_written.toLocaleString(),
+            bytes: `${Math.max(1, Math.round(report.bytes / 1024))} KB`,
+            ms: report.elapsed_ms,
+          })
+        );
+      } catch (e) {
+        setState({
+          kind: "error",
+          message: t("query.err.export", { error: String(e) }),
+        });
+      }
+      return;
+    }
     let text: string;
     if (format === "json") {
       text = toJSONRows(names, state.result.rows);
@@ -651,6 +722,11 @@ export function QueryEditorView({ tab }: { tab: WorkspaceTab }) {
       });
     }
   };
+
+  const onMinify = useCallback(() => {
+    const out = minifySql(sql);
+    if (out) setSql(out);
+  }, [sql]);
 
   const onFormat = useCallback(() => {
     const language: Parameters<typeof formatSql>[1] = (() => {
@@ -952,6 +1028,13 @@ export function QueryEditorView({ tab }: { tab: WorkspaceTab }) {
             y={moreMenu.y}
             items={[
               {
+                id: "minify_sql",
+                label: t("query.toolbar.minify"),
+                icon: Minimize2,
+                disabled: !sql.trim() || isRedis,
+                onClick: onMinify,
+              },
+              {
                 id: "open_sql_file", label: t("table_tools.open_sql"), icon: FolderOpen,
                 disabled: running || isRedis,
                 onClick: () => void openSqlFile(targetId).catch((cause) => toast.error(t("table_tools.open_sql_failed"), String(cause))),
@@ -1014,17 +1097,36 @@ export function QueryEditorView({ tab }: { tab: WorkspaceTab }) {
           void run({ selection: pending.source, explain: pending.explain, parameters, expectedTargetId: pending.targetId, generation: pending.generation });
         }}
       />}
-      <div className="flex min-h-0 flex-1 flex-col">
-        <div className="min-h-[140px] flex-1 border-b border-border/60">
+      <div ref={splitContainerRef} className="flex min-h-0 flex-1 flex-col">
+        <div className="min-h-[120px] flex-1">
           <CodeMirrorEditor
             value={sql}
             onChange={setSql}
             onRun={(opts) => void run(opts)}
+            driver={targetCfg?.driver}
             schema={sqlSchema}
             selectionGetter={selectionGetter}
           />
         </div>
-        <div className="flex h-[40%] min-h-[180px] shrink-0 flex-col bg-background">
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          onMouseDown={startSplitDrag}
+          onDoubleClick={() => {
+            setResultPct(40);
+            try {
+              localStorage.setItem("rdb:queryResultPct", "40");
+            } catch {
+              /* ignore */
+            }
+          }}
+          title={t("query.split.resize")}
+          className="group relative h-1.5 shrink-0 cursor-row-resize border-y border-border/60 bg-surface-muted/40 transition-colors hover:bg-brand/30"
+        />
+        <div
+          className="flex min-h-[140px] shrink-0 flex-col bg-background"
+          style={{ height: `${resultPct}%` }}
+        >
           <ResultHeader state={state} targetName={targetCfg?.name} />
           {(state.kind === "ok" || pins.length > 0) && (
             <div className="flex h-8 shrink-0 items-center gap-1 border-b border-border/70 px-2 text-[11.5px]">
@@ -1095,6 +1197,7 @@ export function QueryEditorView({ tab }: { tab: WorkspaceTab }) {
                   y={exportMenu.y}
                   items={[
                     { id: "csv", label: t("query.toolbar.export_csv"), onClick: () => void onExport("csv") },
+                    { id: "xlsx", label: t("query.toolbar.export_xlsx"), onClick: () => void onExport("xlsx") },
                     { id: "json", label: t("query.toolbar.export_json"), onClick: () => void onExport("json") },
                     { id: "sql", label: t("query.toolbar.export_sql"), onClick: () => void onExport("sql") },
                   ]}

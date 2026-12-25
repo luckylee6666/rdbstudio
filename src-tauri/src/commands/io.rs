@@ -100,6 +100,19 @@ pub fn write_text_file(path: String, contents: String) -> AppResult<()> {
 }
 
 #[tauri::command]
+pub async fn export_result_xlsx(
+    path: String,
+    sheet_name: Option<String>,
+    columns: Vec<String>,
+    rows: Vec<Vec<serde_json::Value>>,
+) -> AppResult<ExportReport> {
+    let sheet = sheet_name.unwrap_or_else(|| "Result".into());
+    tauri::async_runtime::spawn_blocking(move || io::export_result_xlsx(&path, &sheet, &columns, &rows))
+        .await
+        .map_err(|e| AppError::msg(format!("Excel export task failed: {e}")))?
+}
+
+#[tauri::command]
 pub fn preview_import_file(path: String, sheet: Option<String>, has_header: bool) -> AppResult<crate::db::imports::FilePreview> {
     crate::db::imports::preview_file(&path, sheet.as_deref(), has_header)
 }

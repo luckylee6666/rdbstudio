@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Braces, Check, Clipboard, FileText, Terminal, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Braces, Check, Clipboard, FileText, Terminal, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/cn";
 import { binarySummary, isBinaryType } from "@/lib/binary";
@@ -56,11 +56,39 @@ export function DataGrid({
   );
   const [selected, setSelected] = useState<CellSel | null>(null);
   const [viewer, setViewer] = useState<CellSel | null>(null);
+  const [sort, setSort] = useState<{ col: number; dir: "asc" | "desc" } | null>(null);
   const [ctx, setCtx] = useState<(CellSel & { x: number; y: number }) | null>(
     null
   );
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   const t = useT();
+
+  const displayRows = useMemo(() => {
+    if (!sort || sort.col < 0 || sort.col >= columns.length) return rows;
+    const { col, dir } = sort;
+    const mul = dir === "asc" ? 1 : -1;
+    return rows.slice().sort((a, b) => {
+      const va = a?.[col];
+      const vb = b?.[col];
+      const aNull = va === null || va === undefined;
+      const bNull = vb === null || vb === undefined;
+      if (aNull && bNull) return 0;
+      if (aNull) return 1;
+      if (bNull) return -1;
+      if (typeof va === "number" && typeof vb === "number") {
+        return (va - vb) * mul;
+      }
+      return cellText(va).localeCompare(cellText(vb), undefined, { numeric: true }) * mul;
+    });
+  }, [rows, sort, columns.length]);
+
+  const toggleSort = (colIndex: number) => {
+    setSort((prev) => {
+      if (!prev || prev.col !== colIndex) return { col: colIndex, dir: "asc" };
+      if (prev.dir === "asc") return { col: colIndex, dir: "desc" };
+      return null;
+    });
+  };
 
   useEffect(
     () => () => {
@@ -70,7 +98,7 @@ export function DataGrid({
   );
 
   const copyMenu = (sel: CellSel): MenuEntry[] => {
-    const row = rows[sel.row] ?? [];
+    const row = displayRows[sel.row] ?? [];
     const names = columns.map((c) => c.name);
     return [
       {
@@ -112,11 +140,12 @@ export function DataGrid({
     });
   }, [columns.length]);
 
-  // Clear stale selection/viewer/context menu when a new result arrives.
+  // Clear stale selection/viewer/sort/context menu when a new result arrives.
   useEffect(() => {
     setSelected(null);
     setViewer(null);
     setCtx(null);
+    setSort(null);
   }, [columns, rows]);
 
   const totalWidth = useMemo(
@@ -125,11 +154,38 @@ export function DataGrid({
   );
 
   const rowVirtualizer = useVirtualizer({
-    count: rows.length,
+    count: displayRows.length,
     getScrollElement: () => parentRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 12,
   });
+
+  const handleGridKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!selected || displayRows.length === 0 || columns.length === 0) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") {
+      const selText = window.getSelection()?.toString();
+      if (!selText) {
+        e.preventDefault();
+        void copyText(cellText(displayRows[selected.row]?.[selected.col]));
+      }
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      setViewer(selected);
+      return;
+    }
+    let nextRow = selected.row;
+    let nextCol = selected.col;
+    if (e.key === "ArrowDown") nextRow = Math.min(displayRows.length - 1, selected.row + 1);
+    else if (e.key === "ArrowUp") nextRow = Math.max(0, selected.row - 1);
+    else if (e.key === "ArrowRight") nextCol = Math.min(columns.length - 1, selected.col + 1);
+    else if (e.key === "ArrowLeft") nextCol = Math.max(0, selected.col - 1);
+    else return;
+    e.preventDefault();
+    setSelected({ row: nextRow, col: nextCol });
+    rowVirtualizer.scrollToIndex(nextRow);
+  };
 
   const startResize = (
     e: React.MouseEvent,
@@ -178,7 +234,9 @@ export function DataGrid({
   return (
     <div
       ref={parentRef}
-      className="h-full w-full overflow-auto bg-background text-[12.5px]"
+      tabIndex={0}
+      onKeyDown={handleGridKeyDown}
+      className="h-full w-full overflow-auto bg-background text-[12.5px] outline-none"
     >
       <div style={{ width: totalWidth, minWidth: "100%" }}>
         <div
@@ -194,7 +252,8 @@ export function DataGrid({
           {columns.map((c, i) => (
             <div
               key={i}
-              className="relative flex items-center gap-1.5 border-r border-border/80 px-2 font-medium"
+              onClick={() => toggleSort(i)}
+              className="relative flex cursor-pointer select-none items-center gap-1.5 border-r border-border/80 px-2 font-medium hover:bg-accent/40"
               style={{ width: widths[i] }}
             >
               <span className="truncate">{c.name}</span>
@@ -203,7 +262,17 @@ export function DataGrid({
                   {c.data_type.toLowerCase()}
                 </span>
               )}
+              {sort?.col === i && (
+                <span className="ml-auto shrink-0 text-brand">
+                  {sort.dir === "asc" ? (
+                    <ArrowUp className="h-3 w-3" />
+                  ) : (
+                    <ArrowDown className="h-3 w-3" />
+                  )}
+                </span>
+              )}
               <div
+                onClick={(e) => e.stopPropagation()}
                 onMouseDown={(e) => startResize(e, i)}
                 className="absolute right-0 top-0 h-full w-1.5 cursor-col-resize hover:bg-brand/40"
               />
@@ -211,7 +280,7 @@ export function DataGrid({
           ))}
         </div>
 
-        {rows.length === 0 ? (
+        {displayRows.length === 0 ? (
           <div className="flex h-40 items-center justify-center text-[12px] text-muted-foreground">
             {emptyMessage ?? t("grid.no_rows")}
           </div>
@@ -224,7 +293,7 @@ export function DataGrid({
             }}
           >
             {rowVirtualizer.getVirtualItems().map((vr) => {
-              const row = rows[vr.index];
+              const row = displayRows[vr.index];
               return (
                 <div
                   key={vr.key}
@@ -251,7 +320,10 @@ export function DataGrid({
                       selected={
                         selected?.row === vr.index && selected?.col === i
                       }
-                      onClick={() => setSelected({ row: vr.index, col: i })}
+                      onClick={() => {
+                        setSelected({ row: vr.index, col: i });
+                        parentRef.current?.focus({ preventScroll: true });
+                      }}
                       onDoubleClick={() => setViewer({ row: vr.index, col: i })}
                       onContextMenu={(e) => {
                         e.preventDefault();
@@ -274,7 +346,7 @@ export function DataGrid({
       {viewer && (
         <CellViewer
           column={columns[viewer.col]}
-          value={rows[viewer.row]?.[viewer.col]}
+          value={displayRows[viewer.row]?.[viewer.col]}
           onClose={() => setViewer(null)}
         />
       )}

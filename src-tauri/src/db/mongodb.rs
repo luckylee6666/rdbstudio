@@ -14,6 +14,7 @@ const MAX_PAGE_BYTES: usize = 16 * 1024 * 1024;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_METADATA_ITEMS: usize = 2_000;
 const MAX_METADATA_BYTES: usize = 512 * 1024;
+const MAX_PIPELINE_STAGES: usize = 50;
 
 #[derive(Clone)]
 pub struct MongoHandle(Client);
@@ -22,6 +23,17 @@ pub struct MongoHandle(Client);
 pub struct MongoFindResult {
     pub documents: Vec<String>,
     pub has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MongoIndexInfo {
+    pub name: String,
+    pub keys: String,
+    pub unique: bool,
+    pub sparse: bool,
+    pub ttl_seconds: Option<i64>,
 }
 
 impl MongoHandle {
@@ -93,6 +105,16 @@ impl MongoHandle {
         .map_err(|_| AppError::msg("MongoDB collection list timed out after 15 seconds"))?
     }
 
+    pub async fn admin_command(&self, command: Document) -> AppResult<Document> {
+        tokio::time::timeout(
+            QUERY_TIMEOUT,
+            self.0.database("admin").run_command(command),
+        )
+        .await
+        .map_err(|_| AppError::msg("MongoDB admin command timed out after 15 seconds"))?
+        .map_err(mongo_error)
+    }
+
     pub async fn find(
         &self,
         database: &str,
@@ -101,14 +123,30 @@ impl MongoHandle {
         skip: u32,
         limit: u32,
     ) -> AppResult<MongoFindResult> {
+        self.find_with_options(database, collection, filter, skip, limit, None, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn find_with_options(
+        &self,
+        database: &str,
+        collection: &str,
+        filter: &str,
+        skip: u32,
+        limit: u32,
+        sort: Option<&str>,
+        projection: Option<&str>,
+    ) -> AppResult<MongoFindResult> {
         tokio::time::timeout(
             QUERY_TIMEOUT,
-            self.find_inner(database, collection, filter, skip, limit),
+            self.find_inner(database, collection, filter, skip, limit, sort, projection),
         )
         .await
         .map_err(|_| AppError::msg("MongoDB find timed out after 15 seconds"))?
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn find_inner(
         &self,
         database: &str,
@@ -116,19 +154,37 @@ impl MongoHandle {
         filter: &str,
         skip: u32,
         limit: u32,
+        sort: Option<&str>,
+        projection: Option<&str>,
     ) -> AppResult<MongoFindResult> {
-        let filter = parse_document(filter)?;
+        let filter_doc = parse_document(filter)?;
+        let sort_doc = match sort.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => parse_document(s)?,
+            None => doc! { "_id": 1 },
+        };
+        let proj_doc = match projection.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(p) => Some(parse_document(p)?),
+            None => None,
+        };
         let take = limit.clamp(1, MAX_FIND_LIMIT);
-        let mut cursor = self
-            .0
-            .database(database)
-            .collection::<Document>(collection)
-            .find(filter)
-            .sort(doc! { "_id": 1 })
+        let coll = self.0.database(database).collection::<Document>(collection);
+
+        // Best-effort total count so pagination displays total documents when permitted.
+        let total_count = if filter_doc.is_empty() {
+            coll.estimated_document_count().await.ok()
+        } else {
+            coll.count_documents(filter_doc.clone()).await.ok()
+        };
+
+        let mut action = coll
+            .find(filter_doc)
+            .sort(sort_doc)
             .skip(skip as u64)
-            .limit((take + 1) as i64)
-            .await
-            .map_err(mongo_error)?;
+            .limit((take + 1) as i64);
+        if let Some(proj) = proj_doc {
+            action = action.projection(proj);
+        }
+        let mut cursor = action.await.map_err(mongo_error)?;
         let mut documents = Vec::with_capacity(take as usize);
         let mut page_bytes = 0usize;
         while let Some(document) = cursor.try_next().await.map_err(mongo_error)? {
@@ -136,6 +192,7 @@ impl MongoHandle {
                 return Ok(MongoFindResult {
                     documents,
                     has_more: true,
+                    total_count,
                 });
             }
             let document = canonical(document)?;
@@ -149,6 +206,7 @@ impl MongoHandle {
                 return Ok(MongoFindResult {
                     documents,
                     has_more: true,
+                    total_count,
                 });
             }
             page_bytes += document.len();
@@ -157,7 +215,201 @@ impl MongoHandle {
         Ok(MongoFindResult {
             documents,
             has_more: false,
+            total_count,
         })
+    }
+
+    pub async fn aggregate(
+        &self,
+        database: &str,
+        collection: &str,
+        pipeline: &str,
+        allow_write: bool,
+    ) -> AppResult<MongoFindResult> {
+        let stages = parse_pipeline(pipeline, allow_write)?;
+        tokio::time::timeout(QUERY_TIMEOUT, async {
+            let mut cursor = self
+                .0
+                .database(database)
+                .collection::<Document>(collection)
+                .aggregate(stages)
+                .await
+                .map_err(mongo_error)?;
+            let mut documents = Vec::new();
+            let mut page_bytes = 0usize;
+            while let Some(document) = cursor.try_next().await.map_err(mongo_error)? {
+                if documents.len() == MAX_FIND_LIMIT as usize {
+                    return Ok(MongoFindResult {
+                        documents,
+                        has_more: true,
+                        total_count: None,
+                    });
+                }
+                let document = canonical(document)?;
+                if document.len() > MAX_DOCUMENT_BYTES {
+                    return Err(AppError::msg(format!(
+                        "MongoDB document exceeds the {} MiB IPC limit",
+                        MAX_DOCUMENT_BYTES / 1024 / 1024
+                    )));
+                }
+                if page_bytes.saturating_add(document.len()) > MAX_PAGE_BYTES {
+                    return Ok(MongoFindResult {
+                        documents,
+                        has_more: true,
+                        total_count: None,
+                    });
+                }
+                page_bytes += document.len();
+                documents.push(document);
+            }
+            Ok(MongoFindResult {
+                documents,
+                has_more: false,
+                total_count: None,
+            })
+        })
+        .await
+        .map_err(|_| AppError::msg("MongoDB aggregation timed out after 15 seconds"))?
+    }
+
+    pub async fn list_indexes(
+        &self,
+        database: &str,
+        collection: &str,
+    ) -> AppResult<Vec<MongoIndexInfo>> {
+        tokio::time::timeout(QUERY_TIMEOUT, async {
+            let mut cursor = self
+                .0
+                .database(database)
+                .run_cursor_command(doc! { "listIndexes": collection })
+                .await
+                .map_err(mongo_error)?;
+            let mut indexes = Vec::new();
+            while let Some(spec) = cursor.try_next().await.map_err(mongo_error)? {
+                let name = spec
+                    .get_str("name")
+                    .unwrap_or_default()
+                    .to_owned();
+                let keys = spec
+                    .get_document("key")
+                    .ok()
+                    .and_then(|d| serde_json::to_string(&Bson::Document(d.clone()).into_relaxed_extjson()).ok())
+                    .unwrap_or_else(|| "{}".into());
+                let unique = spec.get_bool("unique").unwrap_or(false);
+                let sparse = spec.get_bool("sparse").unwrap_or(false);
+                let ttl_seconds = spec
+                    .get("expireAfterSeconds")
+                    .and_then(|v| v.as_i64().or_else(|| v.as_i32().map(i64::from)));
+                indexes.push(MongoIndexInfo {
+                    name,
+                    keys,
+                    unique,
+                    sparse,
+                    ttl_seconds,
+                });
+            }
+            Ok(indexes)
+        })
+        .await
+        .map_err(|_| AppError::msg("MongoDB listIndexes timed out after 15 seconds"))?
+    }
+
+    pub async fn create_index(
+        &self,
+        database: &str,
+        collection: &str,
+        keys_json: &str,
+        name: Option<&str>,
+        unique: bool,
+        sparse: bool,
+    ) -> AppResult<()> {
+        let key_doc = parse_document(keys_json)?;
+        if key_doc.is_empty() {
+            return Err(AppError::msg("MongoDB index keys must not be empty"));
+        }
+        let mut spec = doc! { "key": key_doc };
+        let index_name = name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| default_index_name(spec.get_document("key").unwrap()));
+        spec.insert("name", index_name);
+        if unique {
+            spec.insert("unique", true);
+        }
+        if sparse {
+            spec.insert("sparse", true);
+        }
+        tokio::time::timeout(
+            QUERY_TIMEOUT,
+            self.0.database(database).run_command(doc! {
+                "createIndexes": collection,
+                "indexes": [spec],
+            }),
+        )
+        .await
+        .map_err(|_| AppError::msg("MongoDB createIndex timed out after 15 seconds"))?
+        .map_err(mongo_error)?;
+        Ok(())
+    }
+
+    pub async fn drop_index(
+        &self,
+        database: &str,
+        collection: &str,
+        name: &str,
+    ) -> AppResult<()> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::msg("Index name is required"));
+        }
+        if trimmed == "_id_" {
+            return Err(AppError::msg("Cannot drop the default _id_ index"));
+        }
+        tokio::time::timeout(
+            QUERY_TIMEOUT,
+            self.0.database(database).run_command(doc! {
+                "dropIndexes": collection,
+                "index": trimmed,
+            }),
+        )
+        .await
+        .map_err(|_| AppError::msg("MongoDB dropIndex timed out after 15 seconds"))?
+        .map_err(mongo_error)?;
+        Ok(())
+    }
+
+    pub async fn create_collection(&self, database: &str, collection: &str) -> AppResult<()> {
+        let trimmed = collection.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::msg("Collection name is required"));
+        }
+        tokio::time::timeout(
+            QUERY_TIMEOUT,
+            self.0.database(database).create_collection(trimmed),
+        )
+        .await
+        .map_err(|_| AppError::msg("MongoDB createCollection timed out after 15 seconds"))?
+        .map_err(mongo_error)?;
+        Ok(())
+    }
+
+    pub async fn drop_collection(&self, database: &str, collection: &str) -> AppResult<()> {
+        let trimmed = collection.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::msg("Collection name is required"));
+        }
+        tokio::time::timeout(
+            QUERY_TIMEOUT,
+            self.0
+                .database(database)
+                .collection::<Document>(trimmed)
+                .drop(),
+        )
+        .await
+        .map_err(|_| AppError::msg("MongoDB dropCollection timed out after 15 seconds"))?
+        .map_err(mongo_error)?;
+        Ok(())
     }
 
     pub async fn insert(&self, database: &str, collection: &str, document: &str) -> AppResult<()> {
@@ -223,6 +475,53 @@ impl MongoHandle {
         }
         Ok(())
     }
+}
+
+fn parse_pipeline(input: &str, allow_write: bool) -> AppResult<Vec<Document>> {
+    if input.len() > MAX_DOCUMENT_BYTES {
+        return Err(AppError::msg("MongoDB pipeline exceeds 8 MiB"));
+    }
+    let value: serde_json::Value = serde_json::from_str(input)
+        .map_err(|e| AppError::msg(format!("invalid MongoDB pipeline JSON: {e}")))?;
+    let bson = Bson::try_from(value)
+        .map_err(|e| AppError::msg(format!("invalid MongoDB pipeline Extended JSON: {e}")))?;
+    let Bson::Array(items) = bson else {
+        return Err(AppError::msg("MongoDB aggregation pipeline must be a JSON array"));
+    };
+    if items.len() > MAX_PIPELINE_STAGES {
+        return Err(AppError::msg(format!(
+            "MongoDB aggregation pipeline supports at most {MAX_PIPELINE_STAGES} stages"
+        )));
+    }
+    let mut stages = Vec::with_capacity(items.len());
+    for (idx, item) in items.into_iter().enumerate() {
+        let Some(doc) = item.as_document().cloned() else {
+            return Err(AppError::msg(format!(
+                "MongoDB pipeline stage #{} must be a JSON object",
+                idx + 1
+            )));
+        };
+        if !allow_write && (doc.contains_key("$out") || doc.contains_key("$merge")) {
+            return Err(AppError::msg(
+                "Connection is read-only — $out and $merge stages are blocked",
+            ));
+        }
+        stages.push(doc);
+    }
+    Ok(stages)
+}
+
+fn default_index_name(keys: &Document) -> String {
+    keys.iter()
+        .map(|(k, v)| match v {
+            Bson::Int32(n) => format!("{k}_{n}"),
+            Bson::Int64(n) => format!("{k}_{n}"),
+            Bson::Double(n) => format!("{k}_{}", *n as i64),
+            Bson::String(s) => format!("{k}_{s}"),
+            _ => format!("{k}_1"),
+        })
+        .collect::<Vec<_>>()
+        .join("_")
 }
 
 fn parse_document(input: &str) -> AppResult<Document> {
@@ -420,5 +719,20 @@ mod tests {
         let guard = |v| storage_type_guard(&v, "$field".into(), &mut 0, 0).unwrap();
         assert_ne!(guard(Bson::Int32(7)), guard(Bson::Int64(7)));
         assert_ne!(guard(Bson::Double(7.0)), guard(Bson::Int64(7)));
+    }
+
+    #[test]
+    fn parse_pipeline_blocks_out_and_merge_when_readonly() {
+        assert!(parse_pipeline(r#"[{"$match":{"status":"ok"}},{"$limit":10}]"#, false).is_ok());
+        assert!(parse_pipeline(r#"[{"$out":"archive"}]"#, false).is_err());
+        assert!(parse_pipeline(r#"[{"$merge":{"into":"archive"}}]"#, false).is_err());
+        assert!(parse_pipeline(r#"[{"$out":"archive"}]"#, true).is_ok());
+        assert!(parse_pipeline(r#"{"$match":{}}"#, true).is_err());
+    }
+
+    #[test]
+    fn default_index_name_matches_mongodb_convention() {
+        let name = default_index_name(&doc! { "email": 1, "created_at": -1 });
+        assert_eq!(name, "email_1_created_at_-1");
     }
 }
