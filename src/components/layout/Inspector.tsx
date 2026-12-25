@@ -56,7 +56,7 @@ export function Inspector() {
   }, [activeTab?.id, inspectable]);
 
   return (
-    <aside className="hidden w-[280px] shrink-0 overflow-y-auto border-l border-border/70 bg-surface/40 xl:block">
+    <aside className="w-[280px] shrink-0 overflow-y-auto border-l border-border/70 bg-surface/40">
       <div className="flex items-center justify-between px-3 pb-2 pt-3">
         <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
           {t("inspector.title")}

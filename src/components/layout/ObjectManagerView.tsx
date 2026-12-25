@@ -503,22 +503,38 @@ function UsersPanel({
   const [tables, setTables] = useState<string[]>([]);
 
   useEffect(() => {
+    let cancelled = false;
     api
       .listDatabases(connectionId)
-      .then((list) => setDatabases(Array.isArray(list) ? list : []))
-      .catch(() => setDatabases([]));
+      .then((list) => {
+        if (!cancelled) setDatabases(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        if (!cancelled) setDatabases([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [connectionId]);
   useEffect(() => {
     if (scope !== "table" || !database) {
       setTables([]);
       return;
     }
+    let cancelled = false;
     api
       .listTables(connectionId, database)
-      .then((list) =>
-        setTables((list ?? []).filter((e) => e.kind === "table" || e.kind === "view").map((e) => e.name))
-      )
-      .catch(() => setTables([]));
+      .then((list) => {
+        if (!cancelled) {
+          setTables((list ?? []).filter((e) => e.kind === "table" || e.kind === "view").map((e) => e.name));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTables([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [connectionId, database, scope]);
 
   const privilegeOptions =

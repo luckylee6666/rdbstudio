@@ -71,7 +71,9 @@ export function ServerMonitorView({
       } catch (e) {
         if (isCurrent()) setError(String(e));
       } finally {
-        if (isCurrent()) setLoading(false);
+        if (isCurrent()) {
+          setLoading(false);
+        }
       }
     },
     []
@@ -85,9 +87,12 @@ export function ServerMonitorView({
     setKillTarget(null);
     if (!selectedId) {
       setLoading(false);
-      const { list, status } = useConnections.getState();
-      const connected = list.find((c) => status[c.id] === "connected");
-      setConnId(connected?.id ?? list[0]?.id ?? "");
+      const { list: allProfiles, status: latestStatus } = useConnections.getState();
+      const supported = allProfiles.filter(
+        (c) => isRelationalDriver(c.driver) || c.driver === "redis"
+      );
+      const connected = supported.find((c) => latestStatus[c.id] === "connected");
+      setConnId(connected?.id ?? supported[0]?.id ?? "");
     } else {
       void loadSnapshot(connId);
     }

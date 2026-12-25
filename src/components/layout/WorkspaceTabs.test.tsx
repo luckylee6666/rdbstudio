@@ -75,7 +75,7 @@ describe("WorkspaceTabs view identity", () => {
     });
   });
 
-  it("remounts same-kind views when the active tab changes", async () => {
+  it("isolates same-kind table views and keeps visited tabs mounted when switching", async () => {
     render(<WorkspaceTabs />);
     expect(await screen.findByTestId("table-view-identity")).toHaveTextContent(
       "data:c1:main:a/data:c1:main:a"
@@ -83,9 +83,14 @@ describe("WorkspaceTabs view identity", () => {
 
     act(() => useWorkspace.getState().setActive("data:c1:main:b"));
 
-    expect(await screen.findByTestId("table-view-identity")).toHaveTextContent(
-      "data:c1:main:b/data:c1:main:b"
+    await waitFor(() =>
+      expect(screen.getAllByTestId("table-view-identity")).toHaveLength(2)
     );
+    const views = screen.getAllByTestId("table-view-identity");
+    expect(views[0]).toHaveTextContent("data:c1:main:a/data:c1:main:a");
+    expect(views[0].parentElement).toHaveAttribute("hidden");
+    expect(views[1]).toHaveTextContent("data:c1:main:b/data:c1:main:b");
+    expect(views[1].parentElement).not.toHaveAttribute("hidden");
   });
 
   it("exposes a separate focusable close button without nested interactive controls", async () => {

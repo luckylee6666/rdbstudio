@@ -52,19 +52,33 @@ function ServerOverview({ connectionId }: { connectionId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState(false);
   const [loading, setLoading] = useState(false);
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const load = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setLoading(true);
     try {
       const result = await api.executeQuery(connectionId, "INFO", undefined, undefined, { recordHistory: false });
+      if (!mountedRef.current) return;
       const text = String(result.rows[0]?.[0] ?? "");
       setInfo(parseRedisInfo(text));
       setError(null);
     } catch (e) {
+      if (!mountedRef.current) return;
       setError(String(e));
       setLive(false);
     } finally {
-      setLoading(false);
+      inFlightRef.current = false;
+      if (mountedRef.current) setLoading(false);
     }
   }, [connectionId]);
 
@@ -162,6 +176,7 @@ function PubSubCard({ connectionId }: { connectionId: string }) {
   const [error, setError] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
 
   const stop = useCallback(async (subId: string) => {
     activeRef.current = null;
@@ -175,9 +190,14 @@ function PubSubCard({ connectionId }: { connectionId: string }) {
     }
   }, [connectionId]);
 
-  useEffect(() => () => {
-    if (activeRef.current) void redisTools.pubsubStop(connectionId, activeRef.current).catch(() => {});
-    if (timerRef.current) clearTimeout(timerRef.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (activeRef.current) void redisTools.pubsubStop(connectionId, activeRef.current).catch(() => {});
+      activeRef.current = null;
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
   }, [connectionId]);
 
   const poll = useCallback(async (subId: string) => {
@@ -210,11 +230,15 @@ function PubSubCard({ connectionId }: { connectionId: string }) {
     setDropped(0);
     try {
       const subId = await redisTools.pubsubStart(connectionId, channel.trim());
+      if (!mountedRef.current) {
+        void redisTools.pubsubStop(connectionId, subId).catch(() => {});
+        return;
+      }
       activeRef.current = subId;
       setSubscriptionId(subId);
       void poll(subId);
     } catch (cause) {
-      setError(`${t("startFailed")}: ${String(cause)}`);
+      if (mountedRef.current) setError(`${t("startFailed")}: ${String(cause)}`);
     }
   };
 
@@ -288,16 +312,24 @@ function ClusterCard({ connectionId }: { connectionId: string }) {
   const [cluster, setCluster] = useState<RedisClusterSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const load = async () => {
     setLoading(true);
     setError(null);
     try {
-      setCluster(await redisTools.clusterSnapshot(connectionId));
+      const snap = await redisTools.clusterSnapshot(connectionId);
+      if (mountedRef.current) setCluster(snap);
     } catch (cause) {
-      setError(`${t("clusterFailed")}: ${String(cause)}`);
+      if (mountedRef.current) setError(`${t("clusterFailed")}: ${String(cause)}`);
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   };
 

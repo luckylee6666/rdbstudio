@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { redisTools, type RedisStreamGroup } from "@/lib/redisTools";
 import { useRedisToolsT } from "./redisToolsI18n";
@@ -13,13 +13,31 @@ export function RedisStreamTools({ connectionId, redisKey, readOnly = false, onC
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const reqIdRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      reqIdRef.current++;
+    };
+  }, []);
 
   const refreshGroups = useCallback(async () => {
+    const req = ++reqIdRef.current;
     setBusy(true);
     setError(null);
-    try { setGroups(await redisTools.xinfoGroups(connectionId, redisKey)); }
-    catch (cause) { setError(`${t("operationFailed")}: ${String(cause)}`); }
-    finally { setBusy(false); }
+    try {
+      const next = await redisTools.xinfoGroups(connectionId, redisKey);
+      if (mountedRef.current && reqIdRef.current === req) {
+        setGroups(Array.isArray(next) ? next : []);
+      }
+    } catch (cause) {
+      if (mountedRef.current && reqIdRef.current === req) setError(`${t("operationFailed")}: ${String(cause)}`);
+    } finally {
+      if (mountedRef.current && reqIdRef.current === req) setBusy(false);
+    }
   }, [connectionId, redisKey, t]);
 
   useEffect(() => {
@@ -35,9 +53,10 @@ export function RedisStreamTools({ connectionId, redisKey, readOnly = false, onC
     setBusy(true); setError(null);
     try {
       await redisTools.xadd(connectionId, redisKey, fields as Array<[string, string]>);
+      if (!mountedRef.current) return;
       setEntryDraft(""); await onChanged();
-    } catch (cause) { setError(`${t("operationFailed")}: ${String(cause)}`); }
-    finally { setBusy(false); }
+    } catch (cause) { if (mountedRef.current) setError(`${t("operationFailed")}: ${String(cause)}`); }
+    finally { if (mountedRef.current) setBusy(false); }
   };
 
   const createGroup = async () => {
@@ -45,17 +64,21 @@ export function RedisStreamTools({ connectionId, redisKey, readOnly = false, onC
     setBusy(true); setError(null);
     try {
       await redisTools.xgroupCreate(connectionId, redisKey, groupName.trim());
+      if (!mountedRef.current) return;
       setGroupName(""); await refreshGroups();
-    } catch (cause) { setError(`${t("operationFailed")}: ${String(cause)}`); }
-    finally { setBusy(false); }
+    } catch (cause) { if (mountedRef.current) setError(`${t("operationFailed")}: ${String(cause)}`); }
+    finally { if (mountedRef.current) setBusy(false); }
   };
 
   const deleteGroup = async () => {
     if (!pendingDelete) return;
     const name = pendingDelete; setPendingDelete(null); setBusy(true); setError(null);
-    try { await redisTools.xgroupDestroy(connectionId, redisKey, name); await refreshGroups(); }
-    catch (cause) { setError(`${t("operationFailed")}: ${String(cause)}`); }
-    finally { setBusy(false); }
+    try {
+      await redisTools.xgroupDestroy(connectionId, redisKey, name);
+      if (!mountedRef.current) return;
+      await refreshGroups();
+    } catch (cause) { if (mountedRef.current) setError(`${t("operationFailed")}: ${String(cause)}`); }
+    finally { if (mountedRef.current) setBusy(false); }
   };
 
   return <div className="flex flex-wrap items-start gap-3 border-b border-border/60 bg-surface/35 px-3 py-2">

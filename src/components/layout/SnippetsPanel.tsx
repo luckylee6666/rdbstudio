@@ -86,7 +86,6 @@ export function SnippetsPanel() {
         description: desc.trim() || undefined,
       });
       setModalOpen(false);
-      void load();
       window.dispatchEvent(new Event("snippets-updated"));
     } catch (e) {
       setError(String(e));
@@ -97,7 +96,6 @@ export function SnippetsPanel() {
     if (!deleteId) return;
     try {
       await api.deleteSnippet(deleteId);
-      void load();
       window.dispatchEvent(new Event("snippets-updated"));
     } catch (e) {
       toast.error(t("snippets.delete_failed"), String(e));
@@ -117,10 +115,8 @@ export function SnippetsPanel() {
         id: `query:${crypto.randomUUID()}`,
         kind: "query",
         title: nextQueryTitle(),
+        sql: code,
       });
-      setTimeout(() => {
-        window.dispatchEvent(new CustomEvent("insert-sql", { detail: code }));
-      }, 150);
     }
   };
 
@@ -246,7 +242,7 @@ export function SnippetsPanel() {
               value={name}
               onChange={(e) => setName(e.target.value)}
               className="h-8 rounded-md border border-border/70 bg-surface px-3 text-[12.5px] text-foreground focus:border-brand/60 focus:outline-none"
-              placeholder="e.g. Find users by email"
+              placeholder={t("snippets.name_placeholder")}
             />
           </div>
           <div className="flex flex-col gap-1.5">

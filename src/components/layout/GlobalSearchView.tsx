@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, ArrowUpRight, Loader2, Search, Table2 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
@@ -27,7 +27,7 @@ export function GlobalSearchView() {
   const lang = useI18n((s) => s.lang);
   const openTab = useWorkspace((s) => s.openTab);
   const t = (key: Parameters<typeof syncText>[1]) => syncText(lang, key);
-  const sqlConnections = useMemo(() => connections.filter((c) => c.driver !== "redis"), [connections]);
+  const sqlConnections = useMemo(() => connections.filter(acceptSql), [connections]);
   const [connectionId, setConnectionId] = useState("");
   const [schema, setSchema] = useState("");
   const [text, setText] = useState("");
@@ -37,6 +37,8 @@ export function GlobalSearchView() {
   const [result, setResult] = useState<SearchResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const searchReqRef = useRef(0);
+  useEffect(() => () => { searchReqRef.current++; }, []);
 
   const defaultId = useDefaultConnection(acceptSql);
   useEffect(() => {
@@ -63,6 +65,7 @@ export function GlobalSearchView() {
 
   async function search() {
     if (!text.trim() || !connectionId) return;
+    const req = ++searchReqRef.current;
     setBusy(true);
     setError("");
     setResult(null);
@@ -75,11 +78,12 @@ export function GlobalSearchView() {
         case_sensitive: caseSensitive,
         limit: 100,
       });
+      if (searchReqRef.current !== req) return;
       setResult(next);
     } catch (e) {
-      setError(String(e));
+      if (searchReqRef.current === req) setError(String(e));
     } finally {
-      setBusy(false);
+      if (searchReqRef.current === req) setBusy(false);
     }
   }
 

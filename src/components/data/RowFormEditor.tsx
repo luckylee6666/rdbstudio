@@ -79,6 +79,13 @@ function BinaryField({ value, editable, onEdit }: { value: unknown; editable: bo
   const t = useT();
   const editableRef = useRef(editable);
   editableRef.current = editable;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [hex, setHex] = useState("");
   const [error, setError] = useState("");
   const encoded = base64Value(value);
@@ -105,21 +112,21 @@ function BinaryField({ value, editable, onEdit }: { value: unknown; editable: bo
   const load = async () => {
     try {
       const path = await open({ multiple: false });
-      if (typeof path === "string") {
+      if (typeof path === "string" && mountedRef.current) {
         const data = await invoke<string>("read_binary_file", { path });
-        if (editableRef.current) onEdit({ $binary: data });
+        if (mountedRef.current && editableRef.current) onEdit({ $binary: data });
       }
     } catch (e) {
-      setError(String(e));
+      if (mountedRef.current) setError(String(e));
     }
   };
   const exportFile = async () => {
     try {
       const ext = kind?.label.toLowerCase() ?? "bin";
       const path = await save({ defaultPath: `value.${ext === "jpeg" ? "jpg" : ext}` });
-      if (path) await invoke("write_binary_file", { path, base64Data: encoded });
+      if (path && mountedRef.current) await invoke("write_binary_file", { path, base64Data: encoded });
     } catch (e) {
-      setError(String(e));
+      if (mountedRef.current) setError(String(e));
     }
   };
 

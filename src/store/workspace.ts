@@ -18,6 +18,7 @@ function cleanupTabStorage(ids: string[]) {
 
 function persistedTab(tab: WorkspaceTab): WorkspaceTab {
   const saved = { ...tab };
+  delete saved.dirty;
   delete saved.transactionOpen;
   delete saved.explainRequested;
   delete saved.explainSnapshot;
@@ -27,13 +28,14 @@ function persistedTab(tab: WorkspaceTab): WorkspaceTab {
 }
 
 function needsCloseConfirmation(tab: WorkspaceTab): boolean {
-  return !!(tab.transactionOpen || tab.explainRunning);
+  return !!(tab.transactionOpen || tab.explainRunning || tab.dirty);
 }
 
 interface WorkspaceState {
   tabs: WorkspaceTab[];
   activeTabId: string | null;
   openTab: (tab: WorkspaceTab) => void;
+  setTabDirty: (id: string, dirty: boolean) => void;
   closeTab: (id: string, force?: boolean) => void;
   closeOthers: (id: string, force?: boolean) => void;
   closeToRight: (id: string, force?: boolean) => void;
@@ -123,6 +125,13 @@ export const useWorkspace = create<WorkspaceState>()(
         set({ tabs: [], activeTabId: null });
       },
       setActive: (id) => set({ activeTabId: id }),
+      setTabDirty: (id, dirty) => {
+        const current = get().tabs.find((t) => t.id === id);
+        if (!current || !!current.dirty === dirty) return;
+        set({
+          tabs: get().tabs.map((t) => (t.id === id ? { ...t, dirty } : t)),
+        });
+      },
     }),
     {
       // Restores the open workspace across restarts. Editor buffers are

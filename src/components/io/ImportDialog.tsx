@@ -53,24 +53,32 @@ export function ImportDialog({
 
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
     setReport(null);
     setError(null);
     setPreview(null);
     setPath("");
     setMapping([]);
+    setSheets([]);
+    setSheet(null);
     void (async () => {
       try {
         const cols = await api.listColumns(connectionId, table, schema);
-        setColumns(cols);
+        if (!cancelled) setColumns(cols);
       } catch (e) {
-        setError(String(e));
+        if (!cancelled) setError(String(e));
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [open, connectionId, table, schema]);
 
   useEffect(() => {
     if (!path) {
       setPreview(null);
+      setSheets([]);
+      setSheet(null);
       return;
     }
     let alive = true;
@@ -80,7 +88,11 @@ export function ImportDialog({
     request.then((p) => {
         if (!alive) return;
         setPreview(p);
-        if ("sheets" in p) setSheets(p.sheets as string[]);
+        if ("sheets" in p && Array.isArray(p.sheets)) setSheets(p.sheets as string[]);
+        else {
+          setSheets([]);
+          setSheet(null);
+        }
         // auto-map by name if headers present
         if (p.headers && columns.length > 0) {
           const m = p.headers.map((h) =>
@@ -90,8 +102,8 @@ export function ImportDialog({
           );
           setMapping(m);
         } else if (!p.headers) {
-          // unmapped: first N columns in order
-          setMapping(columns.slice(0, p.sample_rows[0]?.length ?? 0).map((c) => c.name));
+          const maxLen = p.sample_rows.reduce((m, r) => Math.max(m, r.length), 0);
+          setMapping(columns.slice(0, maxLen).map((c) => c.name));
         }
       })
       .catch((e) => alive && setError(String(e)))
@@ -108,7 +120,10 @@ export function ImportDialog({
     if (typeof picked === "string") { setSheet(null); setSheets([]); setPath(picked); }
   };
 
-  const csvColCount = preview?.sample_rows[0]?.length ?? 0;
+  const csvColCount = Math.max(
+    preview?.headers?.length ?? 0,
+    ...(preview?.sample_rows.map((r) => r.length) ?? [0])
+  );
 
   const run = async () => {
     if (!path) {
@@ -197,23 +212,29 @@ export function ImportDialog({
           <div className="flex gap-2">
             <Input
               value={path}
-              onChange={(e) => setPath(e.target.value)}
+              disabled={running}
+              onChange={(e) => {
+                setSheet(null);
+                setSheets([]);
+                setPath(e.target.value);
+              }}
               placeholder={t("import.file.placeholder")}
             />
-            <Button onClick={pickPath}>
+            <Button onClick={pickPath} disabled={running}>
               <FolderOpen className="h-3.5 w-3.5" />
               {t("common.browse")}
             </Button>
           </div>
         </div>
 
-        {sheets.length > 0 && <div><Label>{t("import.worksheet")}</Label><Select value={sheet ?? sheets[0]} onChange={(event) => setSheet(event.target.value)}>{sheets.map((name) => <option key={name} value={name}>{name}</option>)}</Select></div>}
+        {sheets.length > 0 && <div><Label>{t("import.worksheet")}</Label><Select value={sheet ?? sheets[0]} disabled={running} onChange={(event) => setSheet(event.target.value)}>{sheets.map((name) => <option key={name} value={name}>{name}</option>)}</Select></div>}
         {!isCsv && <p className="text-[11px] text-muted-foreground">{t("import.formats_hint")}</p>}
         <div className="grid grid-cols-3 gap-3">
           <div>
             <Label>{t("export.delimiter")}</Label>
             <Select
               value={delimiter}
+              disabled={running}
               onChange={(e) => setDelimiter(e.target.value)}
             >
               <option value=",">{t("export.delim.comma")}</option>
@@ -226,6 +247,7 @@ export function ImportDialog({
             <Label>{t("import.first_row")}</Label>
             <Select
               value={hasHeader ? "yes" : "no"}
+              disabled={running}
               onChange={(e) => setHasHeader(e.target.value === "yes")}
             >
               <option value="yes">{t("import.first_row.header")}</option>
@@ -236,6 +258,7 @@ export function ImportDialog({
             <Label>{t("import.mode")}</Label>
             <Select
               value={mode}
+              disabled={running}
               onChange={(e) => setMode(e.target.value as ImportMode)}
             >
               <option value="append">{t("import.mode.append")}</option>

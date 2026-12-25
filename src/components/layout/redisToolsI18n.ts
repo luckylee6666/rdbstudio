@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { useI18n } from "@/store/i18n";
 
 const text = {
@@ -83,11 +84,14 @@ const text = {
 
 export function useRedisToolsT() {
   const lang = useI18n((state) => state.lang);
-  return (key: keyof typeof text.en, params?: Record<string, string | number>) => {
-    let value: string = text[lang][key];
-    for (const [name, replacement] of Object.entries(params ?? {})) {
-      value = value.replaceAll(`{{${name}}}`, String(replacement));
-    }
-    return value;
-  };
+  return useCallback(
+    (key: keyof typeof text.en, params?: Record<string, string | number>) => {
+      let value: string = text[lang][key];
+      for (const [name, replacement] of Object.entries(params ?? {})) {
+        value = value.replaceAll(`{{${name}}}`, String(replacement));
+      }
+      return value;
+    },
+    [lang]
+  );
 }

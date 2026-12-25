@@ -29,6 +29,12 @@ export function ConnectionToolsView({ kind, initialConnectionId, initialSchema, 
   const [selected, setSelected] = useState(initialConnectionId ?? "");
   const [schema, setSchema] = useState(initialSchema ?? "");
   useEffect(() => {
+    if (initialConnectionId !== undefined) setSelected(initialConnectionId);
+  }, [initialConnectionId]);
+  useEffect(() => {
+    if (initialSchema !== undefined) setSchema(initialSchema);
+  }, [initialSchema]);
+  useEffect(() => {
     if (!selected && defaultId) setSelected(defaultId);
   }, [selected, defaultId]);
 

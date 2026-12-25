@@ -112,6 +112,13 @@ export function DataGrid({
     });
   }, [columns.length]);
 
+  // Clear stale selection/viewer/context menu when a new result arrives.
+  useEffect(() => {
+    setSelected(null);
+    setViewer(null);
+    setCtx(null);
+  }, [columns, rows]);
+
   const totalWidth = useMemo(
     () => widths.reduce((a, b) => a + b, 40),
     [widths]

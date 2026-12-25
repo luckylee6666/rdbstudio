@@ -91,6 +91,7 @@ export function ExportDialog({
 
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
     setReport(null);
     setError(null);
     setPath("");
@@ -98,11 +99,18 @@ export function ExportDialog({
     if (connectionId && table) {
       void api
         .listColumns(connectionId, table, schema)
-        .then((cols) => setColumns(Array.isArray(cols) ? cols : []))
-        .catch(() => setColumns([]));
+        .then((cols) => {
+          if (!cancelled) setColumns(Array.isArray(cols) ? cols : []);
+        })
+        .catch(() => {
+          if (!cancelled) setColumns([]);
+        });
     } else {
       setColumns([]);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [open, connectionId, table, schema]);
 
   const setMask = (col: string, kind: MaskKind | "") => {
@@ -219,6 +227,7 @@ export function ExportDialog({
             <Label>{t("export.format")}</Label>
             <Select
               value={format}
+              disabled={running}
               onChange={(e) => setFormat(e.target.value as ExportFormat)}
             >
               <option value="csv">CSV</option>
@@ -231,10 +240,11 @@ export function ExportDialog({
             <div className="flex gap-2">
               <Input
                 value={path}
+                disabled={running}
                 onChange={(e) => setPath(e.target.value)}
                 placeholder={t("export.destination.placeholder")}
               />
-              <Button onClick={pickPath}>
+              <Button onClick={pickPath} disabled={running}>
                 <FolderOpen className="h-3.5 w-3.5" />
                 {t("common.browse")}
               </Button>

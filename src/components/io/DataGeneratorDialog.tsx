@@ -150,7 +150,8 @@ export function DataGeneratorDialog({
   onClose,
   onGenerated,
 }: Props) {
-  const [rowCount, setRowCount] = useState(100);
+  const [rowCountText, setRowCountText] = useState("100");
+  const [numDrafts, setNumDrafts] = useState<Record<string, string>>({});
   const [truncateFirst, setTruncateFirst] = useState(false);
   const [seed, setSeed] = useState("42");
   const [colDetails, setColDetails] = useState<ColumnDetail[]>([]);
@@ -164,19 +165,29 @@ export function DataGeneratorDialog({
 
   useEffect(() => {
     if (!open || !connectionId || !table) return;
+    let cancelled = false;
     setReport(null);
     setError(null);
     setPreview(null);
     setTruncateFirst(false);
+    setNumDrafts({});
     setLoadingCols(true);
     void api
       .describeTable(connectionId, table, schema)
       .then((desc) => {
+        if (cancelled) return;
         setColDetails(desc.columns);
         setConfigs(desc.columns.map(inferColumnGeneratorConfig));
       })
-      .catch((e) => setError(String(e)))
-      .finally(() => setLoadingCols(false));
+      .catch((e) => {
+        if (!cancelled) setError(String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCols(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open, connectionId, table, schema]);
 
   const updateConfig = (
@@ -188,12 +199,40 @@ export function DataGeneratorDialog({
     );
   };
 
+  const getNumDraft = (key: string, fallback: number) =>
+    key in numDrafts ? numDrafts[key] : String(fallback);
+
+  const setNumDraft = (
+    idx: number,
+    field: "start" | "step" | "min" | "max" | "null_percent",
+    raw: string,
+    opts?: { clamp?: [number, number]; nonZero?: boolean }
+  ) => {
+    const key = `${idx}:${field}`;
+    setNumDrafts((prev) => ({ ...prev, [key]: raw }));
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed === "-" || trimmed === "." || trimmed === "-.") {
+      return;
+    }
+    const n = Number(trimmed);
+    if (!Number.isFinite(n)) return;
+    if (opts?.nonZero && n === 0) return;
+    const finalValue = opts?.clamp
+      ? Math.max(opts.clamp[0], Math.min(opts.clamp[1], n))
+      : n;
+    updateConfig(idx, { [field]: finalValue });
+  };
+
   const buildOptions = () => {
     const parsedSeed = seed.trim() ? Number(seed.trim()) : null;
+    const parsedRows = Number(rowCountText.trim());
     return {
       schema: schema ?? null,
       table,
-      row_count: Math.max(1, Math.min(100_000, Number(rowCount) || 100)),
+      row_count:
+        Number.isFinite(parsedRows) && parsedRows >= 1
+          ? Math.min(100_000, Math.floor(parsedRows))
+          : 100,
       truncate_first: truncateFirst,
       seed:
         parsedSeed != null && Number.isFinite(parsedSeed) ? parsedSeed : null,
@@ -287,11 +326,10 @@ export function DataGeneratorDialog({
           <div>
             <Label>{t("datagen.rows")}</Label>
             <Input
-              type="number"
-              min={1}
-              max={100000}
-              value={rowCount}
-              onChange={(e) => setRowCount(Number(e.target.value) || 1)}
+              type="text"
+              inputMode="numeric"
+              value={rowCountText}
+              onChange={(e) => setRowCountText(e.target.value)}
             />
           </div>
           <div>
@@ -314,9 +352,10 @@ export function DataGeneratorDialog({
           <Button
             size="sm"
             variant="ghost"
-            onClick={() =>
-              setConfigs(colDetails.map(inferColumnGeneratorConfig))
-            }
+            onClick={() => {
+              setNumDrafts({});
+              setConfigs(colDetails.map(inferColumnGeneratorConfig));
+            }}
           >
             <Sparkles className="h-3.5 w-3.5" />
             {t("datagen.auto_infer")}
@@ -399,25 +438,23 @@ export function DataGeneratorDialog({
                       {cfg.rule === "sequence" && (
                         <>
                           <Input
-                            type="number"
-                            value={cfg.start ?? 1}
-                            onChange={(e) => {
-                              const n = Number(e.target.value);
-                              updateConfig(idx, {
-                                start: Number.isFinite(n) ? n : 1,
-                              });
-                            }}
+                            type="text"
+                            inputMode="numeric"
+                            value={getNumDraft(`${idx}:start`, cfg.start ?? 1)}
+                            onChange={(e) =>
+                              setNumDraft(idx, "start", e.target.value)
+                            }
                             placeholder="Start"
                           />
                           <Input
-                            type="number"
-                            value={cfg.step ?? 1}
-                            onChange={(e) => {
-                              const n = Number(e.target.value);
-                              updateConfig(idx, {
-                                step: Number.isFinite(n) && n !== 0 ? n : 1,
-                              });
-                            }}
+                            type="text"
+                            inputMode="numeric"
+                            value={getNumDraft(`${idx}:step`, cfg.step ?? 1)}
+                            onChange={(e) =>
+                              setNumDraft(idx, "step", e.target.value, {
+                                nonZero: true,
+                              })
+                            }
                             placeholder="Step"
                           />
                         </>
@@ -426,25 +463,21 @@ export function DataGeneratorDialog({
                         cfg.rule === "random_float") && (
                         <>
                           <Input
-                            type="number"
-                            value={cfg.min ?? 1}
-                            onChange={(e) => {
-                              const n = Number(e.target.value);
-                              updateConfig(idx, {
-                                min: Number.isFinite(n) ? n : 0,
-                              });
-                            }}
+                            type="text"
+                            inputMode="decimal"
+                            value={getNumDraft(`${idx}:min`, cfg.min ?? 1)}
+                            onChange={(e) =>
+                              setNumDraft(idx, "min", e.target.value)
+                            }
                             placeholder="Min"
                           />
                           <Input
-                            type="number"
-                            value={cfg.max ?? 1000}
-                            onChange={(e) => {
-                              const n = Number(e.target.value);
-                              updateConfig(idx, {
-                                max: Number.isFinite(n) ? n : 1000,
-                              });
-                            }}
+                            type="text"
+                            inputMode="decimal"
+                            value={getNumDraft(`${idx}:max`, cfg.max ?? 1000)}
+                            onChange={(e) =>
+                              setNumDraft(idx, "max", e.target.value)
+                            }
                             placeholder="Max"
                           />
                         </>
@@ -461,21 +494,20 @@ export function DataGeneratorDialog({
                     </div>
 
                     <Input
-                      type="number"
-                      min={0}
-                      max={100}
+                      type="text"
+                      inputMode="numeric"
                       disabled={
                         !detail?.nullable ||
                         cfg.rule === "skip" ||
                         cfg.rule === "null"
                       }
-                      value={cfg.null_percent ?? 0}
+                      value={getNumDraft(
+                        `${idx}:null_percent`,
+                        cfg.null_percent ?? 0
+                      )}
                       onChange={(e) =>
-                        updateConfig(idx, {
-                          null_percent: Math.max(
-                            0,
-                            Math.min(100, Number(e.target.value) || 0)
-                          ),
+                        setNumDraft(idx, "null_percent", e.target.value, {
+                          clamp: [0, 100],
                         })
                       }
                     />

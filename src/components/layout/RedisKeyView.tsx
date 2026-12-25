@@ -91,10 +91,10 @@ function fetchCommandFor(type: string, key: string): string {
   }
 }
 
-function formatTtl(ms: number | null): string {
+function formatTtl(ms: number | null, expiredLabel: string): string {
   if (ms == null) return "—";
   if (ms === -1) return "∞";
-  if (ms === -2) return "expired";
+  if (ms === -2) return expiredLabel;
   if (ms < 1000) return `${ms}ms`;
   const s = Math.floor(ms / 1000);
   if (s < 60) return `${s}s`;
@@ -211,15 +211,19 @@ export function RedisKeyView({ tab }: { tab: WorkspaceTab }) {
 
   const loadMore = useCallback(async () => {
     if (!connectionId || redisKey == null || state.kind !== "ok" || !state.page || state.page.done || moreLoading) return;
+    const gen = inflightRef.current;
+    const pageType = state.page.type;
+    const cursor = state.page.cursor;
     setMoreLoading(true);
     try {
-      const page = state.page.type === "hash"
-        ? await redisTools.hscan(connectionId, redisKey, state.page.cursor)
-        : state.page.type === "set"
-          ? await redisTools.sscan(connectionId, redisKey, state.page.cursor)
-          : await redisTools.xrange(connectionId, redisKey, state.page.cursor);
-      const next = state.page.type === "hash" ? hashPageResult(page as RedisPage<RedisHashEntry>)
-        : state.page.type === "set" ? setPageResult(page as RedisPage<string>)
+      const page = pageType === "hash"
+        ? await redisTools.hscan(connectionId, redisKey, cursor)
+        : pageType === "set"
+          ? await redisTools.sscan(connectionId, redisKey, cursor)
+          : await redisTools.xrange(connectionId, redisKey, cursor);
+      if (inflightRef.current !== gen) return;
+      const next = pageType === "hash" ? hashPageResult(page as RedisPage<RedisHashEntry>)
+        : pageType === "set" ? setPageResult(page as RedisPage<string>)
           : streamPageResult(page as RedisPage<RedisStreamEntry>);
       setState((current) => current.kind === "ok" && current.page ? {
         ...current,
@@ -231,14 +235,19 @@ export function RedisKeyView({ tab }: { tab: WorkspaceTab }) {
         page: { ...current.page, cursor: page.cursor, done: page.done, truncated: current.page.truncated || page.truncated },
       } : current);
     } catch (error) {
-      toast.error(toolText("loadMoreFailed"), String(error));
+      if (inflightRef.current === gen) {
+        toast.error(toolText("loadMoreFailed"), String(error));
+      }
     } finally {
-      setMoreLoading(false);
+      if (inflightRef.current === gen) setMoreLoading(false);
     }
   }, [connectionId, redisKey, state, moreLoading, toolText]);
 
   useEffect(() => {
     void load();
+    return () => {
+      inflightRef.current++;
+    };
   }, [load]);
 
   const onCopyKey = () => {
@@ -332,7 +341,7 @@ export function RedisKeyView({ tab }: { tab: WorkspaceTab }) {
         >
           TTL{" "}
           <span className="font-mono text-foreground/80">
-            {state.kind === "ok" ? formatTtl(state.ttlMs) : "—"}
+            {state.kind === "ok" ? formatTtl(state.ttlMs, t("redis.expired")) : "—"}
           </span>
           <Pencil className="h-3 w-3" />
         </button>
@@ -468,7 +477,7 @@ function RedisScalarEditor({
   const incomplete = result.truncated || binary;
 
   const beginEdit = () => {
-    if (incomplete) return;
+    if (incomplete || readOnly) return;
     setDraft(raw);
     setError(null);
     setEditing(true);
@@ -584,8 +593,8 @@ function RedisScalarEditor({
         </button>
       </div>
       <pre
-        onDoubleClick={beginEdit}
-        title={t("redis.dblclick_edit")}
+        onDoubleClick={readOnly || incomplete ? undefined : beginEdit}
+        title={readOnly || incomplete ? undefined : t("redis.dblclick_edit")}
         className="cursor-text overflow-auto whitespace-pre-wrap break-all rounded-md border border-border/60 bg-surface/40 p-3 font-mono text-[12px] text-foreground/90"
       >
         {display}

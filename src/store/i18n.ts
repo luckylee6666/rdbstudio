@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { create } from "zustand";
 import { translations, type Lang } from "@/i18n/translations";
 
@@ -32,8 +33,11 @@ export const useI18n = create<I18nState>((set, get) => ({
 
 export function useT() {
   const lang = useI18n((s) => s.lang);
-  return (key: string, params?: Record<string, string | number>) =>
-    translate(lang, key, params);
+  return useCallback(
+    (key: string, params?: Record<string, string | number>) =>
+      translate(lang, key, params),
+    [lang]
+  );
 }
 
 export function translate(

@@ -96,7 +96,7 @@ export function RedisKeyDialog({
     onClose();
   };
 
-  const valueLabel = kind === "list" || kind === "zset"
+  const valueLabel = kind === "set" || kind === "zset"
     ? t("redis.create.member")
     : t("redis.create.value");
 

@@ -43,6 +43,7 @@ export function CommandPalette() {
   const [q, setQ] = useState("");
   const [idx, setIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (paletteOpen) {
@@ -194,9 +195,23 @@ export function CommandPalette() {
       .map((x) => x.it);
   }, [items, q]);
 
+  const groups = useMemo(() => groupBy(filtered), [filtered]);
+  const visualItems = useMemo(() => groups.flatMap((g) => g.items), [groups]);
+
   useEffect(() => {
     setIdx(0);
   }, [q]);
+
+  useEffect(() => {
+    if (!paletteOpen || visualItems.length === 0) return;
+    if (idx >= visualItems.length) {
+      setIdx(visualItems.length - 1);
+      return;
+    }
+    listRef.current
+      ?.querySelector(`[data-palette-idx="${idx}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [idx, paletteOpen, visualItems.length]);
 
   // Global hotkey
   useEffect(() => {
@@ -216,7 +231,7 @@ export function CommandPalette() {
   if (!paletteOpen) return null;
 
   const runSelected = () => {
-    const it = filtered[idx];
+    const it = visualItems[idx];
     if (!it) return;
     it.run();
     closePalette();
@@ -229,7 +244,9 @@ export function CommandPalette() {
       closePalette();
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
-      setIdx((i) => Math.min(i + 1, filtered.length - 1));
+      if (visualItems.length > 0) {
+        setIdx((i) => Math.min(i + 1, visualItems.length - 1));
+      }
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setIdx((i) => Math.max(0, i - 1));
@@ -239,7 +256,7 @@ export function CommandPalette() {
     }
   };
 
-  const groups = groupBy(filtered);
+  let visualOffset = 0;
 
   return createPortal(
     <div
@@ -262,8 +279,8 @@ export function CommandPalette() {
             ESC
           </kbd>
         </div>
-        <div className="max-h-[54vh] overflow-auto">
-          {filtered.length === 0 ? (
+        <div ref={listRef} className="max-h-[54vh] overflow-auto">
+          {visualItems.length === 0 ? (
             <div className="px-4 py-8 text-center text-[12.5px] text-muted-foreground">
               {t("palette.no_matches")}
             </div>
@@ -274,11 +291,12 @@ export function CommandPalette() {
                   {t(`palette.group.${g.name.toLowerCase()}`)}
                 </div>
                 {g.items.map((it) => {
-                  const i = filtered.indexOf(it);
+                  const i = visualOffset++;
                   const active = i === idx;
                   return (
                     <button
                       key={it.id}
+                      data-palette-idx={i}
                       onMouseMove={() => setIdx(i)}
                       onClick={() => {
                         it.run();

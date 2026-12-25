@@ -204,10 +204,13 @@ export const useConnections = create<ConnectionsState>((set, get) => {
     // would race the first and leave status reflecting whichever finished last.
     if (get().status[id] === "connecting") return;
     mutationEpoch++;
-    bumpGeneration(lifecycleGenerations, id);
+    const gen = bumpGeneration(lifecycleGenerations, id);
     set({ status: { ...get().status, [id]: "connecting" }, errors: { ...get().errors, [id]: undefined } });
     try {
       const s = await api.connect(id);
+      if (lifecycleGenerations.get(id) !== gen || !get().list.some((c) => c.id === id)) {
+        return;
+      }
       bumpGeneration(lifecycleGenerations, id);
       set({
         status: { ...get().status, [id]: "connected" },
@@ -218,6 +221,9 @@ export const useConnections = create<ConnectionsState>((set, get) => {
         await get().loadDatabases(id);
       }
     } catch (e: unknown) {
+      if (lifecycleGenerations.get(id) !== gen || !get().list.some((c) => c.id === id)) {
+        return;
+      }
       bumpGeneration(lifecycleGenerations, id);
       set({
         status: { ...get().status, [id]: "error" },
@@ -274,10 +280,16 @@ export const useConnections = create<ConnectionsState>((set, get) => {
 
   loadTables: async (id, cacheKey, schema) => {
     const driver = get().list.find((c) => c.id === id)?.driver;
+    const gen = lifecycleGenerations.get(id) ?? 0;
+    const isCurrent = () =>
+      (lifecycleGenerations.get(id) ?? 0) === gen &&
+      get().status[id] === "connected" &&
+      get().list.some((c) => c.id === id);
     // IMPORTANT: read the branch fresh AFTER each await. Two schemas expanded
     // concurrently both resolve against this store — a pre-await snapshot
     // would make the slower one overwrite the faster one's just-loaded tables.
     const merge = (patch: (latest: Branch) => Branch) => {
+      if (!isCurrent()) return;
       const latest = get().branches[id] ?? {};
       set({ branches: { ...get().branches, [id]: patch(latest) } });
     };
@@ -317,6 +329,11 @@ export const useConnections = create<ConnectionsState>((set, get) => {
     const start = get().branches[id] ?? {};
     if (start.redisDone || start.redisLoadingMore) return;
     const cursor = start.redisCursor ?? 0;
+    const gen = lifecycleGenerations.get(id) ?? 0;
+    const isCurrent = () =>
+      (lifecycleGenerations.get(id) ?? 0) === gen &&
+      get().status[id] === "connected" &&
+      get().list.some((c) => c.id === id);
     set({
       branches: {
         ...get().branches,
@@ -325,6 +342,7 @@ export const useConnections = create<ConnectionsState>((set, get) => {
     });
     try {
       const page = await api.scanRedisKeys(id, cursor);
+      if (!isCurrent()) return;
       const latest = get().branches[id] ?? {};
       const prev = latest.tables?.[cacheKey] ?? [];
       // Dedup by name in case SCAN returns the same key twice across pages
@@ -350,6 +368,7 @@ export const useConnections = create<ConnectionsState>((set, get) => {
         },
       });
     } catch (e) {
+      if (!isCurrent()) return;
       const latest = get().branches[id] ?? {};
       set({
         branches: {

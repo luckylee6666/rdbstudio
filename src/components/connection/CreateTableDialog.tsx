@@ -143,7 +143,7 @@ function buildSql(
     const parts: string[] = [quoteIdent(driver, c.name.trim())];
     let typeStr = c.type.trim();
 
-    if (c.autoIncrement) {
+    if (c.autoIncrement && !(driver === "sqlite" && !c.primaryKey)) {
       if (driver === "postgres") {
         typeStr = typeStr.toUpperCase().includes("BIG") ? "BIGSERIAL" : "SERIAL";
       } else if (driver === "sqlite") {
@@ -431,6 +431,11 @@ export function CreateTableDialog({
                               // PK columns are implicitly NOT NULL; reflect it
                               // in the checkbox so users see the constraint.
                               notNull: e.target.checked || c.notNull,
+                              // SQLite AUTOINCREMENT requires PRIMARY KEY; clear
+                              // it when unchecking PK so it doesn't stay stuck.
+                              ...(driver === "sqlite" && !e.target.checked
+                                ? { autoIncrement: false }
+                                : {}),
                             })
                           }
                         />

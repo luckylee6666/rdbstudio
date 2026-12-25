@@ -14,10 +14,21 @@ const jsonField = "w-full resize-y rounded-md border border-border bg-surface p-
 
 export function MongoDBView({ tab }: { tab: WorkspaceTab }) {
   const cfg = useConnections(s => s.list.find(c => c.id === tab.connectionId));
-  const status = useConnections(s => tab.connectionId && s.status[tab.connectionId]);
+  const status = useConnections(s => tab.connectionId ? s.status[tab.connectionId] : undefined);
+  const connect = useConnections(s => s.connect);
   const t = useT();
-  if (!cfg || cfg.driver !== "mongodb" || status === "disconnected" || status === "error") {
+  if (!cfg || cfg.driver !== "mongodb") {
     return <p className="p-4 text-sm text-muted-foreground">{t("mongo.reconnect")}</p>;
+  }
+  if (status !== "connected") {
+    return (
+      <div className="flex items-center gap-3 p-4 text-sm text-muted-foreground">
+        <span>{t("mongo.reconnect")}</span>
+        <Button size="sm" variant="primary" disabled={status === "connecting"} onClick={() => void connect(cfg.id).catch(() => {})}>
+          {status === "connecting" ? t("common.loading") : t("common.connect")}
+        </Button>
+      </div>
+    );
   }
   return <MongoNamespace key={cfg.id} connectionId={cfg.id} writable={!cfg.read_only} />;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, ArrowRight, ArrowRightLeft, CheckCircle2, RefreshCw, ScanSearch } from "lucide-react";
 import { Button } from "@/components/ui/Button";
@@ -45,6 +45,7 @@ export function SyncView() {
   const [customTarget, setCustomTarget] = useState(false);
   const [sourceTables, setSourceTables] = useState<TreeEntry[]>([]);
   const [targetTables, setTargetTables] = useState<TreeEntry[]>([]);
+  const [targetTablesRev, setTargetTablesRev] = useState(0);
   const [compareDeletes, setCompareDeletes] = useState(false);
   const [createMissing, setCreateMissing] = useState(false);
   const [policy, setPolicy] = useState<ConflictPolicy>("insert_only");
@@ -53,6 +54,13 @@ export function SyncView() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const defaultId = useDefaultConnection(acceptSql);
   useEffect(() => {
@@ -98,12 +106,12 @@ export function SyncView() {
       if (!cancelled) setError(String(e));
     });
     return () => { cancelled = true; };
-  }, [targetId, targetSchema, statuses]);
+  }, [targetId, targetSchema, statuses, targetTablesRev]);
 
   const source = sqlConnections.find((c) => c.id === sourceId);
   const target = sqlConnections.find((c) => c.id === targetId);
   const isConnected = !!source && !!target && statuses[sourceId] === "connected" && statuses[targetId] === "connected";
-  const targetHasTable = targetTables.some((x) => x.name === targetTable);
+  const targetHasTable = preview ? preview.structure.target_exists : targetTables.some((x) => x.name === targetTable);
   const canApplyStructure = !!preview?.structure.supported && preview.structure.statements.length > 0;
   const dataBlockedByStructure = !!preview?.structure.target_exists && preview.structure.statements.length > 0;
 
@@ -124,19 +132,21 @@ export function SyncView() {
     };
   }
 
-  async function runPreview() {
+  async function runPreview(preserveMessage = false) {
     setBusy(true);
     setError("");
-    setMessage("");
+    if (!preserveMessage) setMessage("");
     try {
       const next = await syncApi.preview(request());
+      if (!mountedRef.current) return;
       setPreview(next);
       setPolicy("insert_only");
     } catch (e) {
+      if (!mountedRef.current) return;
       setPreview(null);
       setError(String(e));
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -146,14 +156,17 @@ export function SyncView() {
     setError("");
     try {
       const result = await syncApi.applyStructure(preview.token);
+      if (!mountedRef.current) return;
       setMessage(`${t("report")}: ${result.structure_statements}`);
       setPreview(null);
-      await runPreview();
+      setTargetTablesRev((r) => r + 1);
+      await runPreview(true);
     } catch (e) {
+      if (!mountedRef.current) return;
       setError(String(e));
       setPreview(null);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -176,13 +189,18 @@ export function SyncView() {
         policy,
         createMissing && !targetHasTable
       );
+      if (!mountedRef.current) return;
       setMessage(`${t("report")}: +${result.inserted} / ~${result.updated} / -${result.deleted}${result.structure_applied_before_data ? ` · ${t("structureBeforeData")}` : ""}`);
       setPreview(null);
+      if (result.structure_applied_before_data) {
+        setTargetTablesRev((r) => r + 1);
+      }
     } catch (e) {
+      if (!mountedRef.current) return;
       setError(String(e));
       setPreview(null);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -239,7 +257,7 @@ export function SyncView() {
                 label={t("schema")}
                 connectionId={targetId}
                 value={targetSchema}
-                onChange={(v) => { setTargetSchema(v); invalidatePreview(); }}
+                onChange={(v) => { setTargetSchema(v); setTargetTable(""); setCustomTarget(false); invalidatePreview(); }}
               />
               <ToolField label={t("targetTable")}>
                 <ToolSelect

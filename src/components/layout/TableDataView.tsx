@@ -84,9 +84,20 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
   const connectionId = tab.connectionId!;
   const schema = tab.schema;
   const table = tab.table ?? tab.title;
-  const driver = useConnections(
-    (s) => s.list.find((c) => c.id === connectionId)?.driver
+  const connection = useConnections((s) =>
+    s.list.find((c) => c.id === connectionId)
   );
+  const driver = connection?.driver;
+  const branchTables = useConnections((s) => {
+    const b = s.branches[connectionId];
+    if (!b?.tables) return undefined;
+    const key = schema ?? (driver === "sqlite" ? "main" : undefined);
+    return key ? b.tables[key] : Object.values(b.tables).flat();
+  });
+  const isView =
+    tab.subtitle === "View" ||
+    branchTables?.some((e) => e.name === table && e.kind === "view") === true;
+  const readOnly = !!connection?.read_only;
 
   const [columns, setColumns] = useState<ColumnInfo[]>([]);
   const [rows, setRows] = useState<unknown[][]>([]);
@@ -195,8 +206,15 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
   );
   // Row identity columns: PK if present, else fall back to every column.
   const identCols = pkCols.length > 0 ? pkCols : columns;
-  const editable = columns.length > 0;
+  const editable = columns.length > 0 && !readOnly && !isView;
   const hasPk = pkCols.length > 0;
+
+  useEffect(() => {
+    useWorkspace.getState().setTabDirty(tab.id, pending.size > 0);
+    return () => {
+      useWorkspace.getState().setTabDirty(tab.id, false);
+    };
+  }, [tab.id, pending.size]);
 
   const makeQuery = useCallback(
     (offset: number): TableQuery => ({
@@ -538,7 +556,17 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
           label={t("table.toolbar.add_row")}
           disabled={!editable || applying}
         />
-        {!hasPk && columns.length > 0 && (
+        {readOnly && (
+          <span className="ml-1 rounded bg-warning/15 px-1.5 py-0.5 text-[10.5px] font-medium text-warning">
+            {t("objects.read_only")}
+          </span>
+        )}
+        {!readOnly && isView && (
+          <span className="ml-1 rounded bg-surface-muted px-1.5 py-0.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+            VIEW
+          </span>
+        )}
+        {!readOnly && !isView && !hasPk && columns.length > 0 && (
           <span
             className="ml-1 rounded bg-warning/20 px-1.5 py-0.5 text-[10.5px] uppercase tracking-wider text-warning"
             title={t("table.toolbar.no_pk_title")}
@@ -646,7 +674,10 @@ function TableDataViewContent({ tab }: { tab: WorkspaceTab }) {
         <div className="flex-1" />
         {applyError && (
           <button
-            onClick={() => setPreviewOpen(true)}
+            onClick={() => {
+              if (preview && preview.length > 0) setPreviewOpen(true);
+              else void openPreview();
+            }}
             title={applyError}
             className="flex min-w-0 items-center gap-1.5 text-danger hover:underline"
           >

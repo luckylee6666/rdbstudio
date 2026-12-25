@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Eye, Loader2, Save, View } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
@@ -30,10 +30,19 @@ export function ViewEditorDialog({
   const [previewing, setPreviewing] = useState(false);
   const [preview, setPreview] = useState<QueryResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
   const t = useT();
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!open) return;
+    let cancelled = false;
     setError(null);
     setPreview(null);
     if (initialView) {
@@ -41,13 +50,22 @@ export function ViewEditorDialog({
       setLoading(true);
       void api
         .getViewDefinition(connectionId, initialView, schema)
-        .then((def) => setSelectSql(def))
-        .catch((e) => setError(String(e)))
-        .finally(() => setLoading(false));
+        .then((def) => {
+          if (!cancelled) setSelectSql(def);
+        })
+        .catch((e) => {
+          if (!cancelled) setError(String(e));
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
     } else {
       setName("");
       setSelectSql("SELECT * FROM ");
     }
+    return () => {
+      cancelled = true;
+    };
   }, [open, connectionId, schema, initialView]);
 
   const runPreview = async () => {
@@ -66,11 +84,11 @@ export function ViewEditorDialog({
         undefined,
         { recordHistory: false }
       );
-      setPreview(res);
+      if (mountedRef.current) setPreview(res);
     } catch (e) {
-      setError(String(e));
+      if (mountedRef.current) setError(String(e));
     } finally {
-      setPreviewing(false);
+      if (mountedRef.current) setPreviewing(false);
     }
   };
 
@@ -94,12 +112,13 @@ export function ViewEditorDialog({
         schema,
         initialView ?? undefined
       );
+      if (!mountedRef.current) return;
       onSaved?.(trimmedName);
       onClose();
     } catch (e) {
-      setError(String(e));
+      if (mountedRef.current) setError(String(e));
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 

@@ -205,6 +205,7 @@ export function DatabaseExportDialog({
           <Label>{t("database_export.content")}</Label>
           <Select
             value={content}
+            disabled={running}
             onChange={(event) => {
               setContent(event.target.value as ExportContent);
               setPath("");
@@ -224,10 +225,11 @@ export function DatabaseExportDialog({
           <div className="flex gap-2">
             <Input
               value={path}
+              disabled={running}
               onChange={(event) => setPath(event.target.value)}
               placeholder={t("export.destination.placeholder")}
             />
-            <Button onClick={pickPath}>
+            <Button onClick={pickPath} disabled={running}>
               <FolderOpen className="h-3.5 w-3.5" />
               {t("common.browse")}
             </Button>

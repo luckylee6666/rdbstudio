@@ -675,7 +675,7 @@ function GroupFolder({
           ))}
           {isEmpty && (
             <div className="px-2 py-1.5 text-[11px] italic text-muted-foreground/70">
-              (drop a connection here)
+              {t("tree.drop_here")}
             </div>
           )}
         </div>
@@ -706,7 +706,6 @@ function ConnectionBranch({
   const [rowCtx, setRowCtx] = useState<{ x: number; y: number } | null>(null);
   const [createDbOpen, setCreateDbOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
-  const [createDbError, setCreateDbError] = useState<string | null>(null);
   // Dump/restore in flight — shows the row spinner and disables the menu
   // entries so a second run can't stack on the first.
   const [ioBusy, setIoBusy] = useState<"dump" | "restore" | null>(null);
@@ -788,7 +787,9 @@ function ConnectionBranch({
         operationId: opId,
       });
       toast.success(t("conn.restore.done"));
-      if (status === "connected") await refreshBranch(cfg.id);
+      if (useConnections.getState().status[cfg.id] === "connected") {
+        await refreshBranch(cfg.id);
+      }
     } catch (e) {
       toast.error(t("conn.restore.failed"), String(e));
     } finally {
@@ -827,18 +828,15 @@ function ConnectionBranch({
   const onCreateDbSubmit = async (raw: string) => {
     const name = raw.trim();
     if (!name) return;
-    setCreateDbError(null);
     const quoted = quoteIdent(cfg.driver, name);
-    try {
-      if (status !== "connected") await connect(cfg.id);
-      const stmt = createsSchema
-        ? `CREATE SCHEMA ${quoted}`
-        : `CREATE DATABASE ${quoted}`;
-      await api.executeQuery(cfg.id, stmt);
-      await refreshBranch(cfg.id);
-    } catch (e) {
-      setCreateDbError(String(e));
+    if (useConnections.getState().status[cfg.id] !== "connected") {
+      await connect(cfg.id);
     }
+    const stmt = createsSchema
+      ? `CREATE SCHEMA ${quoted}`
+      : `CREATE DATABASE ${quoted}`;
+    await api.executeQuery(cfg.id, stmt);
+    await refreshBranch(cfg.id);
   };
 
   // Suggest existing groups so the prompt doubles as a picker without us
@@ -1202,7 +1200,7 @@ function ConnectionBranch({
           {!branch || branch.loading ? (
             <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] text-muted-foreground">
               <Loader2 className="h-3 w-3 animate-spin" />
-              loading…
+              {t("common.loading")}
             </div>
           ) : branch.error ? (
             <div className="px-2 py-1 text-[11px] text-danger">{branch.error}</div>
@@ -1251,15 +1249,12 @@ function ConnectionBranch({
       <PromptDialog
         open={createDbOpen}
         title={createLabel}
-        label={createDbError ? `${createPrompt}\n${createDbError}` : createPrompt}
+        label={createPrompt}
         placeholder={createsSchema ? "my_schema" : "my_database"}
         submitLabel={t("common.save")}
         cancelLabel={t("common.cancel")}
-        onSubmit={(v) => void onCreateDbSubmit(v)}
-        onClose={() => {
-          setCreateDbOpen(false);
-          setCreateDbError(null);
-        }}
+        onSubmit={onCreateDbSubmit}
+        onClose={() => setCreateDbOpen(false)}
       />
       {rowCtx && (
         <ContextMenu
@@ -1291,11 +1286,8 @@ function ConnectionBranch({
               id: "new_db",
               label: createLabel,
               icon: Plus,
-              disabled: !supportsCreateDb,
-              onClick: () => {
-                setCreateDbError(null);
-                setCreateDbOpen(true);
-              },
+              disabled: !supportsCreateDb || !!cfg.read_only,
+              onClick: () => setCreateDbOpen(true),
             },
             {
               id: "dump",
@@ -1312,7 +1304,7 @@ function ConnectionBranch({
               id: "restore",
               label: t("conn.restore"),
               icon: HardDriveUpload,
-              disabled: !relational || ioBusy != null,
+              disabled: !relational || !!cfg.read_only || ioBusy != null,
               onClick: () => void pickRestore(),
             },
             {
@@ -1433,11 +1425,12 @@ function DatabaseNode({
   const [redisCreateOpen, setRedisCreateOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const refreshBranch = useConnections((s) => s.refreshBranch);
+  const readOnly = useConnections((s) => !!s.list.find((c) => c.id === connectionId)?.read_only);
   const t = useT();
 
   const openEr = () =>
     openTab({
-      id: `er:${connectionId}:${schemaKey}`,
+      id: `er:${connectionId}:${passSchema ?? ""}`,
       kind: "er",
       title: `${database} · ER`,
       subtitle: "Diagram",
@@ -1481,6 +1474,7 @@ function DatabaseNode({
               id: "er",
               label: t("tree.open_er"),
               icon: Workflow,
+              disabled: driver === "redis",
               onClick: openEr,
             },
             ...(driver === "redis"
@@ -1489,6 +1483,7 @@ function DatabaseNode({
                     id: "redis_new_key",
                     label: t("redis.create.title"),
                     icon: Plus,
+                    disabled: readOnly,
                     onClick: () => {
                       if (!open) setOpen(true);
                       setRedisCreateOpen(true);
@@ -1500,7 +1495,7 @@ function DatabaseNode({
               id: "new_table",
               label: t("tree.new_table"),
               icon: Plus,
-              disabled: driver === "redis",
+              disabled: driver === "redis" || readOnly,
               onClick: () => {
                 if (!open) setOpen(true);
                 setCreateOpen(true);
@@ -1510,7 +1505,7 @@ function DatabaseNode({
               id: "new_view",
               label: t("tree.new_view"),
               icon: View,
-              disabled: driver === "redis",
+              disabled: driver === "redis" || readOnly,
               onClick: () => {
                 if (!open) setOpen(true);
                 setViewCreateOpen(true);
@@ -1846,6 +1841,7 @@ function Folder({
   };
 
   const buildMenu = (e: TreeEntry): MenuEntry[] => {
+    const readOnly = !!cfg?.read_only;
     const items: MenuEntry[] = [
     ...(isKeysFolder && onCreateKey
       ? [
@@ -1853,6 +1849,7 @@ function Folder({
             id: "new-key",
             label: t("redis.create.title"),
             icon: Plus,
+            disabled: readOnly,
             onClick: onCreateKey,
           } satisfies MenuEntry,
         ]
@@ -1861,7 +1858,6 @@ function Folder({
       id: "open",
       label: t("tree.open_data"),
       icon: Table2,
-      shortcut: "⇧↵",
       onClick: () => openData(e),
     },
     {
@@ -1869,7 +1865,7 @@ function Folder({
       label:
         e.kind === "view" ? t("tree.design_view") : t("tree.design_table"),
       icon: Settings2,
-      disabled: e.kind !== "table" && e.kind !== "view",
+      disabled: (e.kind !== "table" && e.kind !== "view") || (e.kind === "view" && readOnly),
       onClick: () =>
         e.kind === "view" ? setViewEditTarget(e) : openDesigner(e),
     },
@@ -1877,6 +1873,7 @@ function Folder({
       id: "ddl",
       label: t("tree.show_ddl"),
       icon: ScrollText,
+      disabled: isRedisKeyKind(e.kind),
       onClick: () => void showDdlTab(e),
     },
     { id: "sep1", label: "", separator: true },
@@ -1891,7 +1888,7 @@ function Folder({
       id: "import",
       label: t("tree.import_csv"),
       icon: FileUp,
-      disabled: e.kind !== "table",
+      disabled: e.kind !== "table" || readOnly,
       onClick: () => setImportTarget(e),
     },
     { id: "sep2", label: "", separator: true },
@@ -1899,7 +1896,6 @@ function Folder({
       id: "copy",
       label: t("tree.copy_name"),
       icon: Clipboard,
-      shortcut: "⌘C",
       onClick: () => copyName(e.name),
     },
     ];
@@ -1910,34 +1906,35 @@ function Folder({
           id: "rename",
           label: t("tree.rename_table"),
           icon: Pencil,
+          disabled: readOnly,
           onClick: () => setRenameTarget(e),
         },
         {
           id: "copy_structure",
           label: t("tree.copy_structure"),
           icon: CopyPlus,
-          disabled: !!cfg?.read_only,
+          disabled: readOnly,
           onClick: () => setCopyTarget(e),
         },
         {
           id: "copy_data",
           label: t("table_tools.copy"),
           icon: CopyPlus,
-          disabled: !!cfg?.read_only,
+          disabled: readOnly,
           onClick: () => setCopyDataTarget(e),
         },
         {
           id: "datagen",
           label: t("tree.generate_data"),
           icon: Wand2,
-          disabled: !!cfg?.read_only,
+          disabled: readOnly,
           onClick: () => setDataGenTarget(e),
         },
         {
           id: "maintenance",
           label: t("table_tools.maintenance"),
           icon: Settings2,
-          disabled: !!cfg?.read_only,
+          disabled: readOnly,
           onClick: () => setMaintenanceTarget(e),
         },
         {
@@ -1945,6 +1942,7 @@ function Folder({
           label: t("tree.truncate_table"),
           icon: Eraser,
           danger: true,
+          disabled: readOnly,
           onClick: () => {
             setDropError(null);
             setTruncateTarget(e);
@@ -1967,6 +1965,7 @@ function Folder({
           label: dropLabel,
           icon: Trash2,
           danger: true,
+          disabled: readOnly,
           onClick: () => {
             setDropError(null);
             setDropTarget(e);

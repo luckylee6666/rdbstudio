@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
@@ -32,6 +32,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { useT } from "@/store/i18n";
 import { useConnections } from "@/store/connections";
+import { useWorkspace } from "@/store/workspace";
 import { ConstraintEditorPanel } from "@/components/layout/ConstraintEditorPanel";
 import { ObjectManagerView } from "@/components/layout/ObjectManagerView";
 
@@ -56,9 +57,19 @@ export function DesignerView({ tab }: { tab: WorkspaceTab }) {
   const [planOpen, setPlanOpen] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<string | null>(null);
+  const loadGenRef = useRef(0);
   const t = useT();
+  const readOnly = !!connection?.read_only;
+
+  useEffect(() => {
+    useWorkspace.getState().setTabDirty(tab.id, editing);
+    return () => {
+      useWorkspace.getState().setTabDirty(tab.id, false);
+    };
+  }, [tab.id, editing]);
 
   const load = async () => {
+    const gen = ++loadGenRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -71,31 +82,39 @@ export function DesignerView({ tab }: { tab: WorkspaceTab }) {
           return "";
         }),
       ]);
+      if (loadGenRef.current !== gen) return;
       setDesc(d);
       setDdl(s);
       setEdits(detailsToEdits(d.columns));
       setOriginalColumns(d.columns.map((column) => column.name));
     } catch (e) {
+      if (loadGenRef.current !== gen) return;
       setError(String(e));
     } finally {
-      setLoading(false);
+      if (loadGenRef.current === gen) setLoading(false);
     }
   };
 
   useEffect(() => {
     void load();
+    return () => {
+      loadGenRef.current++;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectionId, table, schema]);
 
   const toggleEdit = () => {
+    if (readOnly) return;
     if (editing) {
       // cancel → restore
       if (desc) setEdits(detailsToEdits(desc.columns));
+      setApplyError(null);
     }
     setEditing((v) => !v);
   };
 
   const generate = async () => {
+    if (readOnly) return;
     setApplyError(null);
     try {
       const p = await api.generateAlterDdl(
@@ -107,13 +126,15 @@ export function DesignerView({ tab }: { tab: WorkspaceTab }) {
       setPlan(p);
       setPlanOpen(true);
     } catch (e) {
-      setApplyError(String(e));
+      const msg = String(e);
+      setApplyError(msg);
       setPlan(null);
+      toast.error(t("design.err"), msg);
     }
   };
 
   const apply = async () => {
-    if (!plan) return;
+    if (!plan || readOnly) return;
     setApplying(true);
     setApplyError(null);
     try {
@@ -128,8 +149,7 @@ export function DesignerView({ tab }: { tab: WorkspaceTab }) {
     }
   };
 
-  const driverIsSqlite =
-    ddl.startsWith("CREATE TABLE") && /\bsqlite_\b/i.test(ddl); // rough hint
+  const driverIsSqlite = connection?.driver === "sqlite";
 
   return (
     <div className="flex h-full flex-col">
@@ -137,12 +157,19 @@ export function DesignerView({ tab }: { tab: WorkspaceTab }) {
         desc={desc}
         loading={loading}
         editing={editing}
+        readOnly={readOnly}
         toggleEdit={toggleEdit}
         onRefresh={() => void load()}
         onGenerate={generate}
         active={active}
         setActive={setActive}
       />
+      {applyError && !planOpen && (
+        <div role="alert" className="mx-4 mt-3 flex items-start gap-2 rounded-md border border-danger/40 bg-danger/10 p-2.5 text-[12px] text-danger">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span className="break-all">{applyError}</span>
+        </div>
+      )}
       <div className="min-h-0 flex-1">
         {error ? (
           <ErrorBanner message={error} />
@@ -265,6 +292,7 @@ function Header({
   desc,
   loading,
   editing,
+  readOnly,
   toggleEdit,
   onRefresh,
   onGenerate,
@@ -274,6 +302,7 @@ function Header({
   desc: TableDescription | null;
   loading: boolean;
   editing: boolean;
+  readOnly: boolean;
   toggleEdit: () => void;
   onRefresh: () => void;
   onGenerate: () => void;
@@ -300,6 +329,11 @@ function Header({
             {editing && (
               <span className="rounded bg-brand/15 px-1.5 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-brand">
                 {t("design.editing")}
+              </span>
+            )}
+            {readOnly && (
+              <span className="rounded bg-warning/15 px-1.5 py-0.5 text-[10.5px] font-medium text-warning">
+                {t("objects.read_only")}
               </span>
             )}
           </div>
@@ -337,7 +371,8 @@ function Header({
           ) : (
             <button
               onClick={toggleEdit}
-              className="flex h-7 items-center gap-1 rounded-md border border-border/70 px-2 text-[12px] hover:bg-accent hover:text-foreground"
+              disabled={readOnly}
+              className="flex h-7 items-center gap-1 rounded-md border border-border/70 px-2 text-[12px] hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
             >
               <Pencil className="h-3.5 w-3.5" />
               {t("design.btn.edit")}

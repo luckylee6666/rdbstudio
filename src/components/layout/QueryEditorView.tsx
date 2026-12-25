@@ -252,9 +252,19 @@ export function QueryEditorView({ tab }: { tab: WorkspaceTab }) {
     }
   };
 
+  const editorConnections = useMemo(
+    () => connections.filter((c) => c.driver !== "iotdb" && c.driver !== "mongodb"),
+    [connections]
+  );
+
   const connected = useMemo(
-    () => connections.filter((c) => statusMap[c.id] === "connected" && c.driver !== "iotdb" && c.driver !== "mongodb"),
-    [connections, statusMap]
+    () => editorConnections.filter((c) => statusMap[c.id] === "connected"),
+    [editorConnections, statusMap]
+  );
+
+  const disconnected = useMemo(
+    () => editorConnections.filter((c) => statusMap[c.id] !== "connected"),
+    [editorConnections, statusMap]
   );
 
   // Effective target: respect explicit user choice (if still connected),
@@ -903,7 +913,7 @@ export function QueryEditorView({ tab }: { tab: WorkspaceTab }) {
             className="min-w-0 flex-1 cursor-pointer truncate bg-transparent pr-1 text-foreground outline-none"
           >
             <option value="">
-              {connections.length === 0
+              {editorConnections.length === 0
                 ? t("query.toolbar.no_connections")
                 : t("query.toolbar.pick_target")}
             </option>
@@ -916,15 +926,13 @@ export function QueryEditorView({ tab }: { tab: WorkspaceTab }) {
                 ))}
               </optgroup>
             )}
-            {connections.length > connected.length && (
+            {disconnected.length > 0 && (
               <optgroup label={t("query.toolbar.group_disconnected")}>
-                {connections
-                  .filter((c) => statusMap[c.id] !== "connected")
-                  .map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
+                {disconnected.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
               </optgroup>
             )}
           </select>

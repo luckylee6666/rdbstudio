@@ -90,6 +90,16 @@ export function WorkspaceTabs() {
   const [ctx, setCtx] = useState<{ x: number; y: number; id: string } | null>(
     null
   );
+  // Lazy-mount stateful tabs on first activation and keep them mounted while
+  // open so switching tabs never drops unsaved table edits, designer drafts,
+  // sync config, or MongoDB / Redis browser state.
+  const visitedRef = useRef<Set<string>>(new Set());
+  if (activeTabId) visitedRef.current.add(activeTabId);
+  const openIds = new Set(tabs.map((x) => x.id));
+  for (const id of Array.from(visitedRef.current)) {
+    if (!openIds.has(id)) visitedRef.current.delete(id);
+  }
+  const visited = visitedRef.current;
   const t = useT();
 
   // Tabs opened off-screen (FK jump, palette) must scroll into view, or the
@@ -157,9 +167,9 @@ export function WorkspaceTabs() {
                       {subtitle}
                     </span>
                   )}
-                  {tab.transactionOpen && (
+                  {(tab.transactionOpen || tab.dirty) && (
                     <span
-                      title={t("query.tx.open")}
+                      title={tab.transactionOpen ? t("query.tx.open") : undefined}
                       className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
                     />
                   )}
@@ -201,17 +211,25 @@ export function WorkspaceTabs() {
       <div className="min-h-0 flex-1">
         {!active && <Welcome />}
         {active?.kind === "welcome" && <Welcome key={active.id} />}
-        {active?.kind === "table-data" && (
-          <TableDataView key={active.id} tab={active} />
-        )}
+        {tabs
+          .filter((tab) => tab.kind === "table-data" && visited.has(tab.id))
+          .map((tab) => (
+            <div key={tab.id} hidden={tab.id !== activeTabId} className="h-full">
+              <TableDataView tab={tab} />
+            </div>
+          ))}
         {tabs.filter((tab) => tab.kind === "query").map((tab) => (
           <div key={tab.id} hidden={tab.id !== activeTabId} className="h-full">
             <QueryEditorView tab={tab} />
           </div>
         ))}
-        {active?.kind === "designer" && (
-          <DesignerView key={active.id} tab={active} />
-        )}
+        {tabs
+          .filter((tab) => tab.kind === "designer" && visited.has(tab.id))
+          .map((tab) => (
+            <div key={tab.id} hidden={tab.id !== activeTabId} className="h-full">
+              <DesignerView tab={tab} />
+            </div>
+          ))}
         {tabs.filter(tab => tab.kind === "model").map(tab => <div key={tab.id} hidden={tab.id !== activeTabId} className="h-full"><OfflineModelView tab={tab} /></div>)}
         {active?.kind === "er" && <ERView key={active.id} tab={active} />}
         {active?.kind === "query-builder" && <QueryBuilderView key={active.id} tab={active} />}
@@ -221,12 +239,22 @@ export function WorkspaceTabs() {
           </div>
         ))}
         {active?.kind === "search" && <GlobalSearchView key={active.id} />}
-        {active?.kind === "sync" && <SyncView key={active.id} />}
+        {tabs
+          .filter((tab) => tab.kind === "sync" && visited.has(tab.id))
+          .map((tab) => (
+            <div key={tab.id} hidden={tab.id !== activeTabId} className="h-full">
+              <SyncView />
+            </div>
+          ))}
         {(active?.kind === "objects" || active?.kind === "redis-tools") && <ConnectionToolsView key={active.id} kind={active.kind}
           initialConnectionId={active.connectionId} initialSchema={active.schema} objectKind={active.objectKind} objectName={active.objectName} />}
-        {active?.kind === "redis-key" && (
-          <RedisKeyView key={active.id} tab={active} />
-        )}
+        {tabs
+          .filter((tab) => tab.kind === "redis-key" && visited.has(tab.id))
+          .map((tab) => (
+            <div key={tab.id} hidden={tab.id !== activeTabId} className="h-full">
+              <RedisKeyView tab={tab} />
+            </div>
+          ))}
         {active?.kind === "monitor" && (
           <ServerMonitorView
             key={active.id}
@@ -234,7 +262,13 @@ export function WorkspaceTabs() {
           />
         )}
         {active?.kind === "iotdb" && <IoTDBView key={active.id} tab={active} />}
-        {active?.kind === "mongodb" && <MongoDBView key={active.id} tab={active} />}
+        {tabs
+          .filter((tab) => tab.kind === "mongodb" && visited.has(tab.id))
+          .map((tab) => (
+            <div key={tab.id} hidden={tab.id !== activeTabId} className="h-full">
+              <MongoDBView tab={tab} />
+            </div>
+          ))}
       </div>
 
       <ConfirmDialog
