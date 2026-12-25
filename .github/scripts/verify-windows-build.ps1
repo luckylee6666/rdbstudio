@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" | Sort-Object FullName -Descending | Select-Object -First 1
 if (!$mt) { throw 'Windows SDK manifest tool was not found' }
-$unit = Get-ChildItem 'src-tauri/target/debug/deps/rdbstudio_lib-*.exe' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-$integration = Get-ChildItem 'src-tauri/target/debug/deps/e2e_sqlite-*.exe' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$unit = Get-ChildItem -Path 'src-tauri/target/debug' -Filter 'rdbstudio_lib-*.exe' -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$integration = Get-ChildItem -Path 'src-tauri/target/debug' -Filter 'e2e_sqlite-*.exe' -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 $app = Get-Item 'src-tauri/target/release/rdbstudio.exe'
 foreach ($binary in @($unit, $integration, $app)) {
   if (!$binary) { throw 'Expected test or application executable was not found' }

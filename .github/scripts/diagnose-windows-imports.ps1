@@ -1,12 +1,12 @@
 $ErrorActionPreference = 'Stop'
-if (-not (Test-Path 'src-tauri/target/debug/deps')) {
+if (-not (Test-Path 'src-tauri/target/debug')) {
   Write-Output 'Rust test output directory does not exist yet; skipping Windows import diagnosis.'
   exit 0
 }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vs = & $vswhere -latest -products '*' -property installationPath
 $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-$testExe = Get-ChildItem 'src-tauri/target/debug/deps/rdbstudio_lib-*.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$testExe = Get-ChildItem -Path 'src-tauri/target/debug' -Filter 'rdbstudio_lib-*.exe' -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (!$testExe) {
   Write-Output 'No Rust test executable found; skipping Windows import diagnosis.'
   exit 0

@@ -5,6 +5,11 @@ and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.1] — 2026-12-25
+
+### Fixed
+- 兼容 Rust 1.101+ Cargo 测试输出目录结构，修复 Windows 发版流水线清单与启动自检脚本找不到测试可执行文件的问题。
+
 ## [0.5.0] — 2026-12-25
 
 ### Added
