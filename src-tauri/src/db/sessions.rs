@@ -533,7 +533,17 @@ impl EditorSessions {
                 result
             } => r,
         };
-        let healthy = if matches!(&result, Err(_) | Ok(ScriptOutcome::Failed { .. })) {
+        let rollback_failed_non_mysql = !matches!(connection, EditorConnection::Mysql(_))
+            && matches!(
+                &result,
+                Ok(ScriptOutcome::Failed {
+                    rollback: RollbackState::Partial,
+                    ..
+                })
+            );
+        let healthy = if rollback_failed_non_mysql {
+            false
+        } else if matches!(&result, Err(_) | Ok(ScriptOutcome::Failed { .. })) {
             tokio::select! {
                 _ = session.cancel.cancelled() => false,
                 check = tokio::time::timeout(std::time::Duration::from_secs(2), connection.ping()) => check.unwrap_or(false),
@@ -886,8 +896,9 @@ async fn run(
             }
             Err(error) => {
                 let rollback = if wrapped {
-                    let _ = one(connection, "ROLLBACK").await;
-                    if matches!(connection, EditorConnection::Mysql(_)) {
+                    if one(connection, "ROLLBACK").await.is_err() {
+                        RollbackState::Partial
+                    } else if matches!(connection, EditorConnection::Mysql(_)) {
                         exec::mysql_rollback_state(&statements[..=index])
                     } else {
                         RollbackState::Complete
@@ -895,6 +906,7 @@ async fn run(
                 } else {
                     RollbackState::SelfManaged
                 };
+                refresh_sqlite_in_transaction(connection, in_transaction).await;
                 return Ok(ScriptOutcome::Failed {
                     failed_index: index,
                     statements: statements.len(),
@@ -905,15 +917,28 @@ async fn run(
         }
     }
     if wrapped {
-        one(connection, "COMMIT").await?;
+        if let Err(error) = one(connection, "COMMIT").await {
+            let rollback = if one(connection, "ROLLBACK").await.is_err() {
+                RollbackState::Partial
+            } else if matches!(connection, EditorConnection::Mysql(_)) {
+                exec::mysql_rollback_state(statements)
+            } else {
+                RollbackState::Complete
+            };
+            if !matches!(rollback, RollbackState::Partial) {
+                *in_transaction = false;
+            }
+            refresh_sqlite_in_transaction(connection, in_transaction).await;
+            return Ok(ScriptOutcome::Failed {
+                failed_index: statements.len().saturating_sub(1),
+                statements: statements.len(),
+                error: error.to_string(),
+                rollback,
+            });
+        }
+        *in_transaction = false;
     }
-    if let EditorConnection::Sqlite(sqlite) = connection {
-        let mut handle = sqlite.lock_handle().await?;
-        // SAFETY: SQLx's locked handle keeps the connection alive and excludes
-        // worker access for this synchronous SQLite state query.
-        *in_transaction =
-            unsafe { libsqlite3_sys::sqlite3_get_autocommit(handle.as_raw_handle().as_ptr()) == 0 };
-    }
+    refresh_sqlite_in_transaction(connection, in_transaction).await;
     let mut result = results.last().expect("validated nonempty script").clone();
     result.elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(ScriptOutcome::Ok {
@@ -1037,9 +1062,19 @@ pub(crate) async fn run_source(
         }
     }
     if wrapped {
-        one(connection, "COMMIT").await?;
+        if let Err(error) = one(connection, "COMMIT").await {
+            let rollback = rollback_source(connection, true, &executed, in_transaction).await;
+            refresh_sqlite_in_transaction(connection, in_transaction).await;
+            return Ok(ScriptOutcome::Failed {
+                failed_index: executed.len().saturating_sub(1),
+                statements: executed.len().max(1),
+                error: error.to_string(),
+                rollback,
+            });
+        }
         *in_transaction = false;
     }
+    refresh_sqlite_in_transaction(connection, in_transaction).await;
     let mut result = results.last().cloned().unwrap_or(QueryResult {
         columns: vec![],
         rows: vec![],
@@ -1056,6 +1091,21 @@ pub(crate) async fn run_source(
     })
 }
 
+async fn refresh_sqlite_in_transaction(
+    connection: &mut EditorConnection,
+    in_transaction: &mut bool,
+) {
+    if let EditorConnection::Sqlite(sqlite) = connection {
+        if let Ok(mut handle) = sqlite.lock_handle().await {
+            // SAFETY: SQLx's locked handle keeps the connection alive and
+            // excludes worker access for this synchronous SQLite state query.
+            *in_transaction = unsafe {
+                libsqlite3_sys::sqlite3_get_autocommit(handle.as_raw_handle().as_ptr()) == 0
+            };
+        }
+    }
+}
+
 async fn rollback_source(
     connection: &mut EditorConnection,
     wrapped: bool,
@@ -1063,15 +1113,105 @@ async fn rollback_source(
     in_transaction: &mut bool,
 ) -> RollbackState {
     if !wrapped {
+        refresh_sqlite_in_transaction(connection, in_transaction).await;
         return RollbackState::SelfManaged;
     }
     if one(connection, "ROLLBACK").await.is_err() {
+        refresh_sqlite_in_transaction(connection, in_transaction).await;
         return RollbackState::Partial;
     }
     *in_transaction = false;
+    refresh_sqlite_in_transaction(connection, in_transaction).await;
     if matches!(connection, EditorConnection::Mysql(_)) {
         exec::mysql_rollback_state(executed)
     } else {
         RollbackState::Complete
+    }
+}
+
+#[cfg(test)]
+mod commit_rollback_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sqlite_failed_atomic_commit_rolls_back_and_keeps_session_clean() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE parents (id INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parents(id) DEFERRABLE INITIALLY DEFERRED)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let db = DbPool::Sqlite(pool);
+        let sessions = EditorSessions::default();
+        sessions.mark_connected("c");
+        let generation = sessions.lease("c").unwrap();
+
+        // Enable foreign keys on this session.
+        let outcome = sessions
+            .execute(
+                "c",
+                "s1",
+                generation,
+                &db,
+                &["PRAGMA foreign_keys = ON".into()],
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(outcome, ScriptOutcome::Ok { .. }));
+
+        // Both statements succeed individually; the deferred FK fails on COMMIT.
+        let failed = sessions
+            .execute(
+                "c",
+                "s1",
+                generation,
+                &db,
+                &[
+                    "INSERT INTO parents VALUES (1)".into(),
+                    "INSERT INTO children VALUES (10, 999)".into(),
+                ],
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            failed,
+            ScriptOutcome::Failed {
+                rollback: RollbackState::Complete,
+                ..
+            }
+        ));
+
+        let status = sessions.status("s1").await;
+        assert!(status.connected);
+        assert!(!status.in_transaction);
+
+        // Next atomic script on the same session must succeed cleanly (no open txn leaked).
+        let next = sessions
+            .execute(
+                "c",
+                "s1",
+                generation,
+                &db,
+                &[
+                    "INSERT INTO parents VALUES (2)".into(),
+                    "INSERT INTO children VALUES (20, 2)".into(),
+                ],
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(next, ScriptOutcome::Ok { .. }));
+        sessions.close_connection("c").await;
     }
 }

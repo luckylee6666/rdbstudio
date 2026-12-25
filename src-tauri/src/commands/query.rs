@@ -18,8 +18,11 @@ pub async fn execute_query(
     let pool = state
         .get_pool(&id)
         .ok_or_else(|| AppError::msg("not connected"))?;
-    if matches!(pool, crate::db::pool::DbPool::Iotdb(_) | crate::db::pool::DbPool::Mongo(_)) {
+    if matches!(pool, crate::db::pool::DbPool::Iotdb(_)) {
         return Err(AppError::msg("use iotdb_query for IoTDB read-only queries"));
+    }
+    if matches!(pool, crate::db::pool::DbPool::Mongo(_)) {
+        return crate::db::relational_only("SQL query execution");
     }
 
     // Connection-level read-only mode: classify the statement and reject
@@ -134,8 +137,11 @@ pub async fn execute_script(
     atomic: bool,
     source_script: Option<bool>,
 ) -> AppResult<ScriptOutcome> {
-    if matches!(state.get_pool(&id), Some(crate::db::pool::DbPool::Iotdb(_) | crate::db::pool::DbPool::Mongo(_))) {
+    if matches!(state.get_pool(&id), Some(crate::db::pool::DbPool::Iotdb(_))) {
         return Err(AppError::msg("IoTDB only supports one read-only query through iotdb_query"));
+    }
+    if matches!(state.get_pool(&id), Some(crate::db::pool::DbPool::Mongo(_))) {
+        return crate::db::relational_only("SQL script execution");
     }
     if source_script.unwrap_or(false) {
         return crate::commands::parameters::execute_parameter_query(state, id,

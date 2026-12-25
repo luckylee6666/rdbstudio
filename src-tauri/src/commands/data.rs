@@ -13,7 +13,11 @@ pub async fn fetch_table_data(
     let pool = state
         .get_pool(&id)
         .ok_or_else(|| AppError::msg("not connected"))?;
-    data::fetch(&pool, &query).await
+    if state.store.get(&id).is_some_and(|c| c.read_only) {
+        data::fetch_readonly(&pool, &query).await
+    } else {
+        data::fetch(&pool, &query).await
+    }
 }
 
 #[tauri::command]
@@ -25,7 +29,11 @@ pub async fn count_table_rows(
     let pool = state
         .get_pool(&id)
         .ok_or_else(|| AppError::msg("not connected"))?;
-    data::count(&pool, &query).await
+    if state.store.get(&id).is_some_and(|c| c.read_only) {
+        data::count_readonly(&pool, &query).await
+    } else {
+        data::count(&pool, &query).await
+    }
 }
 
 #[tauri::command]

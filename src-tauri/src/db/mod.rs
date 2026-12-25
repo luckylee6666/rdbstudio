@@ -38,11 +38,41 @@ fn nonempty(s: Option<&str>) -> Option<&str> {
 }
 
 pub fn target_addr(cfg: &ConnectionConfig) -> (String, u16) {
-    let host = nonempty(cfg.host.as_deref())
-        .unwrap_or("localhost")
+    let raw_host = nonempty(cfg.host.as_deref()).unwrap_or("localhost");
+    // Normalize bracketed IPv6 literals (e.g. `[::1]` -> `::1`) so native CLI
+    // tools (`pg_dump --host`, `mysqldump --host`) and `ssh -L` receive a raw
+    // IP address and apply their own bracketing cleanly.
+    let host = raw_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .filter(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok())
+        .unwrap_or(raw_host)
         .to_string();
     let port = cfg.port.or_else(|| cfg.driver.default_port()).unwrap_or(0);
     (host, port)
+}
+
+/// Validate a single host (domain, IPv4, or bare/bracketed IPv6) and format it
+/// safely for URL authority placement (IPv6 literals become `[...]`). Rejects
+/// URI delimiters that could inject credentials, extra hosts, paths, or query
+/// parameters.
+fn parse_url_host(raw: &str, driver_label: &str) -> AppResult<url::Host<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::msg(format!("Invalid {driver_label} host")));
+    }
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if let Ok(ip) = unbracketed.parse::<std::net::Ipv6Addr>() {
+        return Ok(url::Host::Ipv6(ip));
+    }
+    if trimmed.contains([',', '%', '/', '?', '#', '@', '\\', ' ']) {
+        return Err(AppError::msg(format!("Invalid {driver_label} host")));
+    }
+    url::Host::parse(trimmed)
+        .map_err(|_| AppError::msg(format!("Invalid {driver_label} host")))
 }
 
 /// Normalized explicit TLS modes. An omitted value is kept distinct for
@@ -98,6 +128,7 @@ pub fn build_url_with(
                     cfg.port.unwrap_or(5432),
                 )
             });
+            let host = parse_url_host(host, "Postgres")?;
             let db = nonempty(cfg.database.as_deref()).unwrap_or("postgres");
             let user = nonempty(cfg.username.as_deref())
                 .ok_or_else(|| AppError::msg("Postgres requires a username"))?;
@@ -129,6 +160,7 @@ pub fn build_url_with(
                     cfg.port.unwrap_or(3306),
                 )
             });
+            let host = parse_url_host(host, "MySQL")?;
             let db = nonempty(cfg.database.as_deref()).unwrap_or("");
             let user = nonempty(cfg.username.as_deref())
                 .ok_or_else(|| AppError::msg("MySQL requires a username"))?;
@@ -160,6 +192,7 @@ pub fn build_url_with(
                     cfg.port.unwrap_or(6379),
                 )
             });
+            let host = parse_url_host(host, "Redis")?;
             // ACL user (Redis 6+) goes in the userinfo segment; legacy
             // `requirepass`-only servers use empty user with the password.
             let user = nonempty(cfg.username.as_deref()).unwrap_or("");
@@ -203,10 +236,7 @@ pub fn build_url_with(
                     cfg.port.unwrap_or(6667),
                 )
             });
-            let host = match host.parse::<std::net::Ipv6Addr>() {
-                Ok(ip) => url::Host::Ipv6(ip),
-                Err(_) => url::Host::parse(host).map_err(|_| AppError::msg("Invalid IoTDB host"))?,
-            };
+            let host = parse_url_host(host, "IoTDB")?;
             let user = nonempty(cfg.username.as_deref())
                 .ok_or_else(|| AppError::msg("IoTDB requires a username"))?;
             let password = cfg.password.as_deref().unwrap_or("");
@@ -230,11 +260,7 @@ pub fn build_url_with(
             }
             // Parsing and re-rendering permits one hostname/IP only; an input
             // containing URI delimiters cannot inject extra seeds or options.
-            let host = match host.parse::<std::net::Ipv6Addr>() {
-                Ok(ip) => url::Host::Ipv6(ip),
-                Err(_) => url::Host::parse(host)
-                    .map_err(|_| AppError::msg("Invalid MongoDB host"))?,
-            };
+            let host = parse_url_host(host, "MongoDB")?;
             let auth_source = nonempty(cfg.database.as_deref()).unwrap_or("admin");
             let auth = match nonempty(cfg.username.as_deref()) {
                 Some(user) => format!("{}:{}@", url_enc(user), url_enc(cfg.password.as_deref().unwrap_or(""))),
@@ -625,6 +651,36 @@ mod tests {
         let mut c = base_cfg(DriverKind::Redis);
         c.database = Some("not-a-number".into());
         assert!(build_url(&c).is_err());
+    }
+
+    #[test]
+    fn build_url_brackets_ipv6_and_rejects_host_injection_across_drivers() {
+        for driver in [DriverKind::Postgres, DriverKind::Mysql, DriverKind::Redis] {
+            let mut c = base_cfg(driver);
+            c.username = Some("u".into());
+            c.host = Some("::1".into());
+            let url = build_url(&c).unwrap();
+            assert!(url.contains("@[::1]:") || url.contains("://[::1]:"), "{driver:?}: {url}");
+
+            c.host = Some("[::1]".into());
+            let bracketed_url = build_url(&c).unwrap();
+            assert_eq!(bracketed_url, url);
+            assert_eq!(target_addr(&c).0, "::1");
+
+            c.host = Some("pg_service_1".into());
+            assert!(build_url(&c).is_ok(), "{driver:?} should allow underscore hostnames");
+
+            for bad in [
+                "db.local?sslmode=disable",
+                "user@evil.local",
+                "db.local/other",
+                "db.local#frag",
+                "db.local:5432",
+            ] {
+                c.host = Some(bad.into());
+                assert!(build_url(&c).is_err(), "{driver:?} accepted invalid host {bad:?}");
+            }
+        }
     }
 }
 

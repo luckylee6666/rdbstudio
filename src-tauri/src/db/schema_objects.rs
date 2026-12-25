@@ -141,7 +141,7 @@ pub async fn list(pool: &DbPool, schema: Option<&str>) -> AppResult<SchemaObject
                  ORDER BY ROUTINE_TYPE, ROUTINE_NAME LIMIT 501",
             ).bind(schema).fetch_all(p).await?;
             for row in routines {
-                let kind: String = row.try_get("object_kind")?;
+                let kind = row_string(&row, "object_kind").unwrap_or_else(|| "function".into());
                 objects.push(make_object(
                     &kind.to_ascii_lowercase(),
                     row_string(&row, "object_name").unwrap_or_default(),
@@ -180,7 +180,7 @@ pub async fn list(pool: &DbPool, schema: Option<&str>) -> AppResult<SchemaObject
             }
         }
         DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => {
-            return Err(AppError::msg("schema objects are not supported for Redis"))
+            return crate::db::relational_only("Schema objects")
         }
     }
     Ok(normalize(objects))

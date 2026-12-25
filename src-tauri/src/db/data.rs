@@ -188,7 +188,7 @@ fn like_escape(s: &str) -> String {
 
 fn looks_numeric(s: &str) -> bool {
     let t = s.trim();
-    !t.is_empty() && t.parse::<f64>().is_ok()
+    !t.is_empty() && t.parse::<f64>().is_ok_and(|v| v.is_finite())
 }
 
 fn build_where(driver: DriverKind, filters: &[Filter]) -> AppResult<Where> {
@@ -290,14 +290,27 @@ fn build_where(driver: DriverKind, filters: &[Filter]) -> AppResult<Where> {
 }
 
 pub async fn fetch(pool: &DbPool, q: &TableQuery) -> AppResult<QueryResult> {
+    fetch_with_mode(pool, q, false).await
+}
+
+pub async fn fetch_readonly(pool: &DbPool, q: &TableQuery) -> AppResult<QueryResult> {
+    fetch_with_mode(pool, q, true).await
+}
+
+async fn fetch_with_mode(
+    pool: &DbPool,
+    q: &TableQuery,
+    readonly: bool,
+) -> AppResult<QueryResult> {
     let driver = pool.driver();
     let target = qualified(driver, q.schema.as_deref(), &q.table);
-    let w = match q.where_raw.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Where {
-            sql: format!(" WHERE {}", raw.trim()),
+    let raw_where = q.where_raw.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let w = match raw_where {
+        Some(raw) => Where {
+            sql: format!(" WHERE {}", raw),
             values: vec![],
         },
-        _ => build_where(driver, &q.filters)?,
+        None => build_where(driver, &q.filters)?,
     };
     let mut order_keys: Vec<&OrderBy> = Vec::new();
     if let Some(o) = &q.order_by {
@@ -328,8 +341,19 @@ pub async fn fetch(pool: &DbPool, q: &TableQuery) -> AppResult<QueryResult> {
         "SELECT * FROM {}{}{} LIMIT {} OFFSET {}",
         target, w.sql, order, limit, q.offset
     );
+    if readonly && raw_where.is_some()
+        && (!exec::is_single_statement(&sql) || !exec::is_readonly(&sql))
+    {
+        return Err(AppError::msg(
+            "connection is read-only — WHERE clause must be a single read-only predicate",
+        ));
+    }
     let start = Instant::now();
-    let rows = run_with_binds(pool, &sql, &w.values).await?;
+    let rows = if readonly && raw_where.is_some() {
+        run_with_binds_readonly(pool, &sql, &w.values).await?
+    } else {
+        run_with_binds(pool, &sql, &w.values).await?
+    };
     let mut r = rows_to_result(pool, rows, start)?;
     // sqlx decodes columns from the first row, so an empty result loses
     // column metadata. Backfill from the table's schema so freshly-created
@@ -337,7 +361,7 @@ pub async fn fetch(pool: &DbPool, q: &TableQuery) -> AppResult<QueryResult> {
     // path (first page, no filters); a filtered query that legitimately
     // matches zero rows doesn't need the extra information_schema round-trip.
     let unfiltered_first_page =
-        q.offset == 0 && q.filters.is_empty() && q.where_raw.as_deref().unwrap_or("").trim().is_empty();
+        q.offset == 0 && q.filters.is_empty() && raw_where.is_none();
     if r.columns.is_empty() && unfiltered_first_page {
         if let Ok(cols) =
             crate::db::meta::list_columns(pool, q.schema.as_deref(), &q.table).await
@@ -356,41 +380,183 @@ pub async fn fetch(pool: &DbPool, q: &TableQuery) -> AppResult<QueryResult> {
 }
 
 pub async fn count(pool: &DbPool, q: &TableQuery) -> AppResult<u64> {
+    count_with_mode(pool, q, false).await
+}
+
+pub async fn count_readonly(pool: &DbPool, q: &TableQuery) -> AppResult<u64> {
+    count_with_mode(pool, q, true).await
+}
+
+async fn count_with_mode(pool: &DbPool, q: &TableQuery, readonly: bool) -> AppResult<u64> {
     let driver = pool.driver();
     let target = qualified(driver, q.schema.as_deref(), &q.table);
-    let w = match q.where_raw.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => Where {
-            sql: format!(" WHERE {}", raw.trim()),
+    let raw_where = q.where_raw.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let w = match raw_where {
+        Some(raw) => Where {
+            sql: format!(" WHERE {}", raw),
             values: vec![],
         },
-        _ => build_where(driver, &q.filters)?,
+        None => build_where(driver, &q.filters)?,
     };
     let sql = format!("SELECT count(*) FROM {}{}", target, w.sql);
+    if readonly && raw_where.is_some()
+        && (!exec::is_single_statement(&sql) || !exec::is_readonly(&sql))
+    {
+        return Err(AppError::msg(
+            "connection is read-only — WHERE clause must be a single read-only predicate",
+        ));
+    }
+    let use_ro_tx = readonly && raw_where.is_some();
     match pool {
         DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => crate::db::relational_only("Count rows"),
         DbPool::Sqlite(p) => {
-            let mut q = sqlx::query_scalar::<_, i64>(&sql);
-            for v in &w.values {
-                q = q.bind(v);
+            if use_ro_tx {
+                let mut conn = exec::GuardedConnection::new(p.acquire().await?);
+                sqlx::query("PRAGMA query_only = ON")
+                    .execute(&mut *conn.inner)
+                    .await?;
+                let mut query = sqlx::query_scalar::<_, i64>(&sql);
+                for v in &w.values {
+                    query = query.bind(v);
+                }
+                let res = query.fetch_one(&mut *conn.inner).await;
+                let cleanup = sqlx::query("PRAGMA query_only = OFF")
+                    .execute(&mut *conn.inner)
+                    .await;
+                if cleanup.is_ok() {
+                    conn.mark_reusable();
+                }
+                let n = res?;
+                cleanup?;
+                Ok(n.max(0) as u64)
+            } else {
+                let mut query = sqlx::query_scalar::<_, i64>(&sql);
+                for v in &w.values {
+                    query = query.bind(v);
+                }
+                let n: i64 = query.fetch_one(p).await?;
+                Ok(n.max(0) as u64)
             }
-            let n: i64 = q.fetch_one(p).await?;
-            Ok(n.max(0) as u64)
         }
         DbPool::Postgres(p) => {
-            let mut q = sqlx::query_scalar::<_, i64>(&sql);
-            for v in &w.values {
-                q = q.bind(v);
+            if use_ro_tx {
+                let mut conn = exec::GuardedConnection::new(p.acquire().await?);
+                sqlx::query("BEGIN READ ONLY")
+                    .execute(&mut *conn.inner)
+                    .await?;
+                let mut query = sqlx::query_scalar::<_, i64>(&sql);
+                for v in &w.values {
+                    query = query.bind(v);
+                }
+                let res = query.fetch_one(&mut *conn.inner).await;
+                let cleanup = sqlx::query("ROLLBACK").execute(&mut *conn.inner).await;
+                if cleanup.is_ok() {
+                    conn.mark_reusable();
+                }
+                let n = res?;
+                cleanup?;
+                Ok(n.max(0) as u64)
+            } else {
+                let mut query = sqlx::query_scalar::<_, i64>(&sql);
+                for v in &w.values {
+                    query = query.bind(v);
+                }
+                let n: i64 = query.fetch_one(p).await?;
+                Ok(n.max(0) as u64)
             }
-            let n: i64 = q.fetch_one(p).await?;
-            Ok(n.max(0) as u64)
         }
         DbPool::Mysql(p) => {
-            let mut q = sqlx::query_scalar::<_, i64>(&sql);
-            for v in &w.values {
-                q = q.bind(v);
+            if use_ro_tx {
+                let mut conn = exec::GuardedConnection::new(p.acquire().await?);
+                exec::check_mysql_readonly(&mut conn.inner, &sql).await?;
+                sqlx::Executor::execute(&mut *conn.inner, "START TRANSACTION READ ONLY").await?;
+                let mut query = sqlx::query_scalar::<_, i64>(&sql);
+                for v in &w.values {
+                    query = query.bind(v);
+                }
+                let res = query.fetch_one(&mut *conn.inner).await;
+                let cleanup = sqlx::Executor::execute(&mut *conn.inner, "ROLLBACK").await;
+                if cleanup.is_ok() {
+                    conn.mark_reusable();
+                }
+                let n = res?;
+                cleanup?;
+                Ok(n.max(0) as u64)
+            } else {
+                let mut query = sqlx::query_scalar::<_, i64>(&sql);
+                for v in &w.values {
+                    query = query.bind(v);
+                }
+                let n: i64 = query.fetch_one(p).await?;
+                Ok(n.max(0) as u64)
             }
-            let n: i64 = q.fetch_one(p).await?;
-            Ok(n.max(0) as u64)
+        }
+    }
+}
+
+async fn run_with_binds_readonly(
+    pool: &DbPool,
+    sql: &str,
+    binds: &[String],
+) -> AppResult<AnyRows> {
+    match pool {
+        DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => {
+            crate::db::relational_only("Tabular fetch")
+        }
+        DbPool::Sqlite(p) => {
+            let mut conn = exec::GuardedConnection::new(p.acquire().await?);
+            sqlx::query("PRAGMA query_only = ON")
+                .execute(&mut *conn.inner)
+                .await?;
+            let mut args = sqlx::sqlite::SqliteArguments::default();
+            for v in binds {
+                args.add(v.as_str()).map_err(|e| AppError::msg(e.to_string()))?;
+            }
+            let res = sqlx::query_with(sql, args).fetch_all(&mut *conn.inner).await;
+            let cleanup = sqlx::query("PRAGMA query_only = OFF")
+                .execute(&mut *conn.inner)
+                .await;
+            if cleanup.is_ok() {
+                conn.mark_reusable();
+            }
+            let rows = res?;
+            cleanup?;
+            Ok(AnyRows::Sqlite(rows))
+        }
+        DbPool::Postgres(p) => {
+            let mut conn = exec::GuardedConnection::new(p.acquire().await?);
+            sqlx::query("BEGIN READ ONLY")
+                .execute(&mut *conn.inner)
+                .await?;
+            let mut args = sqlx::postgres::PgArguments::default();
+            for v in binds {
+                args.add(v.as_str()).map_err(|e| AppError::msg(e.to_string()))?;
+            }
+            let res = sqlx::query_with(sql, args).fetch_all(&mut *conn.inner).await;
+            let cleanup = sqlx::query("ROLLBACK").execute(&mut *conn.inner).await;
+            if cleanup.is_ok() {
+                conn.mark_reusable();
+            }
+            let rows = res?;
+            cleanup?;
+            Ok(AnyRows::Postgres(rows))
+        }
+        DbPool::Mysql(p) => {
+            let mut conn = exec::GuardedConnection::new(p.acquire().await?);
+            exec::check_mysql_readonly(&mut conn.inner, sql).await?;
+            sqlx::Executor::execute(&mut *conn.inner, "START TRANSACTION READ ONLY").await?;
+            let mut args = sqlx::mysql::MySqlArguments::default();
+            for v in binds {
+                args.add(v.as_str()).map_err(|e| AppError::msg(e.to_string()))?;
+            }
+            let res = sqlx::query_with(sql, args).fetch_all(&mut *conn.inner).await;
+            let cleanup = sqlx::Executor::execute(&mut *conn.inner, "ROLLBACK").await;
+            if cleanup.is_ok() {
+                conn.mark_reusable();
+            }
+            let rows = res?;
+            cleanup?;
+            Ok(AnyRows::Mysql(rows))
         }
     }
 }
@@ -488,8 +654,23 @@ pub(crate) enum BindValue {
 }
 
 fn column_bind(value: &serde_json::Value, column: &str, types: Option<&HashMap<String, String>>) -> BindValue {
+    if value.is_null() {
+        return BindValue::Null;
+    }
+    let col_ty = types
+        .and_then(|types| types.get(column))
+        .map(|ty| ty.trim().to_ascii_lowercase());
+    if matches!(col_ty.as_deref(), Some("json" | "jsonb")) {
+        return match value {
+            // Grid text editors pass raw JSON text as a String; keep it verbatim.
+            // Native JSON scalars (bool/number) must be serialized to text so
+            // PostgreSQL `CAST($n AS jsonb)` succeeds instead of raising 42846.
+            serde_json::Value::String(s) => BindValue::Str(s.clone()),
+            other => BindValue::Str(other.to_string()),
+        };
+    }
     let is_marker = value.as_object().is_some_and(|object| object.len() == 1 && object.contains_key("$binary"));
-    let binary_column = types.and_then(|types| types.get(column)).is_none_or(|ty| { let ty = ty.to_ascii_lowercase(); ty == "bytea" || ty.contains("blob") || ty.contains("binary") });
+    let binary_column = col_ty.is_none_or(|ty| ty == "bytea" || ty.contains("blob") || ty.contains("binary"));
     if is_marker && !binary_column { BindValue::Str(value.to_string()) } else { json_to_bind(value) }
 }
 
@@ -1204,5 +1385,70 @@ mod tests {
         .unwrap();
         assert!(w.sql.contains("LIKE ? ESCAPE '\\'"));
         assert_eq!(w.values, vec![r"%a\%b%"]);
+    }
+
+    #[test]
+    fn looks_numeric_rejects_non_finite_floats() {
+        assert!(looks_numeric("42"));
+        assert!(looks_numeric(" -3.14 "));
+        assert!(!looks_numeric("NaN"));
+        assert!(!looks_numeric("inf"));
+        assert!(!looks_numeric("-infinity"));
+    }
+
+    #[test]
+    fn column_bind_serializes_jsonb_scalars_as_text() {
+        let mut types = HashMap::new();
+        types.insert("payload".into(), "jsonb".into());
+        assert!(matches!(
+            column_bind(&serde_json::json!(true), "payload", Some(&types)),
+            BindValue::Str(ref s) if s == "true"
+        ));
+        assert!(matches!(
+            column_bind(&serde_json::json!(42), "payload", Some(&types)),
+            BindValue::Str(ref s) if s == "42"
+        ));
+        assert!(matches!(
+            column_bind(&serde_json::Value::Null, "payload", Some(&types)),
+            BindValue::Null
+        ));
+        assert!(matches!(
+            column_bind(&serde_json::json!({"$binary": "AA=="}), "payload", Some(&types)),
+            BindValue::Str(ref s) if s.contains("$binary")
+        ));
+    }
+
+    #[tokio::test]
+    async fn readonly_where_raw_rejects_multi_statement_payloads() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO t VALUES (1)").execute(&pool).await.unwrap();
+        let db = DbPool::Sqlite(pool);
+        let q = TableQuery {
+            schema: None,
+            table: "t".into(),
+            limit: 10,
+            offset: 0,
+            order_by: None,
+            order_by_multi: vec![],
+            filters: vec![],
+            where_raw: Some("1=1; DELETE FROM t".into()),
+        };
+        assert!(fetch_readonly(&db, &q).await.is_err());
+        assert!(count_readonly(&db, &q).await.is_err());
+
+        let ok_q = TableQuery {
+            where_raw: Some("id = 1".into()),
+            ..q
+        };
+        assert_eq!(count_readonly(&db, &ok_q).await.unwrap(), 1);
+        assert_eq!(fetch_readonly(&db, &ok_q).await.unwrap().rows.len(), 1);
     }
 }

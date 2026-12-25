@@ -10,6 +10,22 @@ struct StoreFile {
     connections: Vec<ConnectionConfig>,
 }
 
+pub(crate) fn atomic_write_json<T: serde::Serialize>(path: &Path, value: &T) -> AppResult<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| AppError::msg("store path has no parent directory"))?;
+    let json = serde_json::to_vec_pretty(value)?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".rdbstudio-store-")
+        .suffix(".tmp")
+        .tempfile_in(parent)?;
+    use std::io::Write as _;
+    tmp.write_all(&json)?;
+    tmp.flush()?;
+    tmp.persist(path).map_err(|e| AppError::from(e.error))?;
+    Ok(())
+}
+
 /// Read + parse a JSON store file. A corrupt file is moved aside to
 /// `<file>.json.corrupt` — so the next flush can't overwrite the user's only
 /// copy — and the caller starts from `T::default()` instead of silently
@@ -134,10 +150,7 @@ impl ConnectionStore {
     }
 
     fn persist(&self, data: &StoreFile) -> AppResult<()> {
-        let tmp = self.path.with_extension("json.tmp");
-        let json = serde_json::to_vec_pretty(data)?;
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(&tmp, &self.path).map_err(AppError::from)
+        atomic_write_json(&self.path, data)
     }
 }
 
@@ -277,8 +290,9 @@ mod tests {
         original.ssh = None;
         store.upsert(original.clone()).expect("initial save");
 
-        std::fs::create_dir(dir.path().join("connections.json.tmp"))
-            .expect("block temporary file creation");
+        let store_file = dir.path().join("connections.json");
+        std::fs::remove_file(&store_file).expect("remove store file");
+        std::fs::create_dir(&store_file).expect("block store persistence with a directory");
         let mut edited = original;
         edited.name = "must not stick".into();
 
@@ -320,37 +334,32 @@ impl SnippetStore {
         if snippet.id.is_empty() {
             snippet.id = uuid::Uuid::new_v4().to_string();
         }
-        let to_return = {
-            let mut guard = self.inner.write();
-            if let Some(existing) = guard.snippets.iter_mut().find(|s| s.id == snippet.id) {
-                *existing = snippet.clone();
-            } else {
-                guard.snippets.push(snippet.clone());
-            }
-            snippet
+        let mut guard = self.inner.write();
+        let mut next = SnippetsFile {
+            snippets: guard.snippets.clone(),
         };
-        self.flush()?;
-        Ok(to_return)
+        if let Some(existing) = next.snippets.iter_mut().find(|s| s.id == snippet.id) {
+            *existing = snippet.clone();
+        } else {
+            next.snippets.push(snippet.clone());
+        }
+        atomic_write_json(&self.path, &next)?;
+        *guard = next;
+        Ok(snippet)
     }
 
     pub fn remove(&self, id: &str) -> AppResult<bool> {
-        let removed = {
-            let mut guard = self.inner.write();
-            let len = guard.snippets.len();
-            guard.snippets.retain(|s| s.id != id);
-            guard.snippets.len() != len
+        let mut guard = self.inner.write();
+        let mut next = SnippetsFile {
+            snippets: guard.snippets.clone(),
         };
+        let len = next.snippets.len();
+        next.snippets.retain(|s| s.id != id);
+        let removed = next.snippets.len() != len;
         if removed {
-            self.flush()?;
+            atomic_write_json(&self.path, &next)?;
+            *guard = next;
         }
         Ok(removed)
-    }
-
-    fn flush(&self) -> AppResult<()> {
-        let guard = self.inner.read();
-        let tmp = self.path.with_extension("json.tmp");
-        let json = serde_json::to_vec_pretty(&*guard)?;
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(&tmp, &self.path).map_err(AppError::from)
     }
 }

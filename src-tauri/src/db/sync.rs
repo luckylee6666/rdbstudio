@@ -135,6 +135,10 @@ pub struct SyncPlan {
     pub structure: StructurePlan,
     pub source_description: TableDescription,
     pub target_description: Option<TableDescription>,
+    /// Column order used when reading `target_rows` in `preview`. `apply_data`
+    /// must index `target_rows` using this exact list even when the target table
+    /// defines its columns in a different ordinal order than the source table.
+    pub target_columns: Vec<String>,
     pub source_rows: BTreeMap<String, Vec<Json>>,
     pub target_rows: BTreeMap<String, Vec<Json>>,
     pub source_driver: DriverKind,
@@ -452,6 +456,7 @@ pub async fn preview(
         structure,
         source_description,
         target_description,
+        target_columns,
         source_rows,
         target_rows,
         source_driver: source.driver(),
@@ -542,12 +547,7 @@ pub async fn apply_data(
         .target_description
         .as_ref()
         .unwrap_or(&plan.source_description);
-    let target_cols: Vec<String> = target_desc
-        .columns
-        .iter()
-        .filter(|tc| source_cols.contains(&tc.name))
-        .map(|c| c.name.clone())
-        .collect();
+    let target_cols = &plan.target_columns;
     let source_indexes: HashMap<&str, usize> = source_cols
         .iter()
         .enumerate()
@@ -732,16 +732,21 @@ async fn list_table_names(
         .fetch_all(p)
         .await
         .map_err(AppError::from),
-        DbPool::Mysql(p) => sqlx::query_scalar(
-            "SELECT table_name FROM information_schema.tables \
-             WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_type = 'BASE TABLE' \
-             ORDER BY table_name LIMIT ?",
-        )
-        .bind(schema.unwrap_or(""))
-        .bind(limit as u64)
-        .fetch_all(p)
-        .await
-        .map_err(AppError::from),
+        DbPool::Mysql(p) => {
+            let rows = sqlx::query(
+                "SELECT table_name FROM information_schema.tables \
+                 WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_type = 'BASE TABLE' \
+                 ORDER BY table_name LIMIT ?",
+            )
+            .bind(schema.unwrap_or(""))
+            .bind(limit as u64)
+            .fetch_all(p)
+            .await?;
+            Ok(rows
+                .iter()
+                .filter_map(|r| crate::db::meta::row_string(r, 0))
+                .collect())
+        }
         DbPool::Redis(_) | DbPool::Iotdb(_) | DbPool::Mongo(_) => crate::db::relational_only("Relational table listing"),
     }
 }
@@ -1597,7 +1602,13 @@ fn target_type(
     } else if family == "text" && col.char_max_length.is_some() {
         let len = col.char_max_length.unwrap_or_default();
         let source_name = col.data_type.to_ascii_lowercase();
-        let base = if source_name.contains("char") && !source_name.contains("varying") {
+        let source_base = source_name
+            .split(|c: char| c == '(' || c.is_whitespace())
+            .next()
+            .unwrap_or("");
+        let base = if matches!(source_base, "char" | "character" | "nchar" | "bpchar")
+            && !source_name.contains("varying")
+        {
             "CHAR"
         } else {
             "VARCHAR"
@@ -2510,6 +2521,110 @@ mod tests {
         assert_eq!(
             target_type(DriverKind::Postgres, DriverKind::Postgres, &col).unwrap(),
             "BIGINT"
+        );
+    }
+
+    #[test]
+    fn target_type_preserves_varchar_vs_char_distinction() {
+        let mk = |ty: &str, len: i64| design::ColumnDetail {
+            name: "c".into(),
+            data_type: ty.into(),
+            nullable: true,
+            default: None,
+            comment: None,
+            ordinal_position: 0,
+            char_max_length: Some(len),
+            numeric_precision: None,
+            numeric_scale: None,
+            is_primary_key: false,
+            is_auto_increment: false,
+            is_identity: false,
+            identity_generation: None,
+        };
+        assert_eq!(
+            target_type(DriverKind::Mysql, DriverKind::Mysql, &mk("varchar(255)", 255)).unwrap(),
+            "VARCHAR(255)"
+        );
+        assert_eq!(
+            target_type(DriverKind::Postgres, DriverKind::Mysql, &mk("character varying", 120)).unwrap(),
+            "VARCHAR(120)"
+        );
+        assert_eq!(
+            target_type(DriverKind::Mysql, DriverKind::Postgres, &mk("char(10)", 10)).unwrap(),
+            "CHAR(10)"
+        );
+        assert_eq!(
+            target_type(DriverKind::Postgres, DriverKind::Mysql, &mk("character", 4)).unwrap(),
+            "CHAR(4)"
+        );
+    }
+
+    #[tokio::test]
+    async fn data_sync_handles_reordered_target_columns() {
+        let src_pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let dst_pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE items (id INTEGER PRIMARY KEY, a TEXT, b TEXT)")
+            .execute(&src_pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO items (id, a, b) VALUES (1, 'new-a', 'new-b'), (2, 'ins-a', 'ins-b')")
+            .execute(&src_pool)
+            .await
+            .unwrap();
+
+        // Target table has columns in a completely different ordinal order: (b, id, a)
+        sqlx::query("CREATE TABLE items (b TEXT, id INTEGER PRIMARY KEY, a TEXT)")
+            .execute(&dst_pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO items (b, id, a) VALUES ('old-b', 1, 'old-a'), ('del-b', 3, 'del-a')")
+            .execute(&dst_pool)
+            .await
+            .unwrap();
+
+        let src = DbPool::Sqlite(src_pool.clone());
+        let dst = DbPool::Sqlite(dst_pool.clone());
+        let plan = preview(
+            &src,
+            &dst,
+            SyncRequest {
+                source_id: "src".into(),
+                target_id: "dst".into(),
+                source_schema: None,
+                source_table: "items".into(),
+                target_schema: None,
+                target_table: "items".into(),
+                compare_deletes: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan.counts.inserts, 1);
+        assert_eq!(plan.counts.updates, 1);
+        assert_eq!(plan.counts.deletes, 1);
+
+        let (ins, upd, del) = apply_data(&dst, &plan, ConflictPolicy::Mirror).await.unwrap();
+        assert_eq!((ins, upd, del), (1, 1, 1));
+
+        let rows: Vec<(i64, String, String)> =
+            sqlx::query_as("SELECT id, a, b FROM items ORDER BY id")
+                .fetch_all(&dst_pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (1, "new-a".to_string(), "new-b".to_string()),
+                (2, "ins-a".to_string(), "ins-b".to_string()),
+            ]
         );
     }
 }

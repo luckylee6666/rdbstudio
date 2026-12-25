@@ -28,18 +28,61 @@ pub struct QueryResult {
 /// large table would otherwise decode fully into memory and freeze the UI.
 pub const MAX_ROWS: usize = 10_000;
 
+/// Skip a block comment starting at `/*`, honoring PostgreSQL's nested
+/// `/* ... /* ... */ ... */` syntax. Returns `""` if unterminated.
+fn strip_block_comment(s: &str) -> Option<&str> {
+    let mut rest = s.strip_prefix("/*")?;
+    let mut depth = 1usize;
+    while depth > 0 {
+        let bytes = rest.as_bytes();
+        let mut i = 0;
+        let mut advanced = false;
+        while i + 1 < bytes.len() {
+            if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                depth += 1;
+                rest = &rest[i + 2..];
+                advanced = true;
+                break;
+            }
+            if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                depth -= 1;
+                rest = &rest[i + 2..];
+                advanced = true;
+                break;
+            }
+            i += 1;
+        }
+        if !advanced {
+            return Some("");
+        }
+    }
+    Some(rest)
+}
+
+/// Skip leading whitespace and SQL comments (`--`, nested `/* */`) without
+/// consuming parentheses.
+fn skip_ws_and_comments(sql: &str) -> &str {
+    let mut s = sql;
+    loop {
+        let t = s.trim_start();
+        if let Some(rest) = t.strip_prefix("--") {
+            s = rest.split_once('\n').map(|(_, r)| r).unwrap_or("");
+        } else if let Some(rest) = strip_block_comment(t) {
+            s = rest;
+        } else {
+            return t;
+        }
+    }
+}
+
 /// Skip leading whitespace, SQL comments (`--`, `/* */`), and opening parens
 /// so scripts like `-- note\nSELECT 1` or `(SELECT 1)` classify like a plain
 /// SELECT instead of falling into the write branch (which returns no rows).
 fn skip_leading_trivia(sql: &str) -> &str {
     let mut s = sql;
     loop {
-        let t = s.trim_start();
-        if let Some(rest) = t.strip_prefix("--") {
-            s = rest.split_once('\n').map(|(_, r)| r).unwrap_or("");
-        } else if let Some(rest) = t.strip_prefix("/*") {
-            s = rest.split_once("*/").map(|(_, r)| r).unwrap_or("");
-        } else if let Some(rest) = t.strip_prefix('(') {
+        let t = skip_ws_and_comments(s);
+        if let Some(rest) = t.strip_prefix('(') {
             s = rest;
         } else {
             return t;
@@ -82,7 +125,7 @@ fn writes_via_dml_or_into(sql: &str) -> bool {
 /// with ANALYZE not explicitly false) *runs* the inner statement, so a
 /// read-only connection must classify the inner SQL.
 fn explain_is_readonly(sql: &str) -> bool {
-    let after = skip_first_keyword(sql).trim_start();
+    let after = skip_ws_and_comments(skip_first_keyword(sql));
     let (analyze, body) = if let Some(rest) = after.strip_prefix('(') {
         explain_paren_options(rest)
     } else {
@@ -96,11 +139,31 @@ fn explain_is_readonly(sql: &str) -> bool {
 }
 
 fn explain_paren_options(s: &str) -> (bool, &str) {
-    match s.find(')') {
-        Some(idx) => {
-            let analyze = explain_analyze_enabled(&s[..idx]);
-            (analyze, s[idx + 1..].trim_start())
+    let mut cleaned = String::new();
+    let mut rest = s;
+    let mut close_body: Option<&str> = None;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after.split_once('\n').map(|(_, r)| r).unwrap_or("");
+            cleaned.push(' ');
+            continue;
         }
+        if let Some(after) = strip_block_comment(rest) {
+            rest = after;
+            cleaned.push(' ');
+            continue;
+        }
+        let mut chars = rest.chars();
+        let ch = chars.next().expect("non-empty");
+        rest = chars.as_str();
+        if ch == ')' {
+            close_body = Some(skip_ws_and_comments(rest));
+            break;
+        }
+        cleaned.push(ch);
+    }
+    match close_body {
+        Some(body) => (explain_analyze_enabled(&cleaned), body),
         // Unterminated options → treat as ANALYZE so the inner (or leftover)
         // statement is classified; unknown leftovers classify as writes.
         None => (true, s),
@@ -111,17 +174,17 @@ fn explain_bare_options(s: &str) -> (bool, &str) {
     let mut rest = s;
     let mut analyze = false;
     loop {
-        let t = rest.trim_start();
+        let t = skip_ws_and_comments(rest);
         let u = t.to_ascii_uppercase();
         if u.starts_with("QUERY") {
-            let after = t["QUERY".len()..].trim_start();
+            let after = skip_ws_and_comments(&t["QUERY".len()..]);
             if after.to_ascii_uppercase().starts_with("PLAN") {
-                rest = after["PLAN".len()..].trim_start();
+                rest = skip_ws_and_comments(&after["PLAN".len()..]);
                 continue;
             }
         }
         if u.starts_with("ANALYZE") {
-            rest = t["ANALYZE".len()..].trim_start();
+            rest = skip_ws_and_comments(&t["ANALYZE".len()..]);
             let next = rest.to_ascii_uppercase();
             if next.starts_with("FALSE") || next.starts_with("OFF") || next.starts_with('0') {
                 analyze = false;
@@ -135,13 +198,13 @@ fn explain_bare_options(s: &str) -> (bool, &str) {
             continue;
         }
         if u.starts_with("VERBOSE") {
-            rest = t["VERBOSE".len()..].trim_start();
+            rest = skip_ws_and_comments(&t["VERBOSE".len()..]);
             continue;
         }
         if u.starts_with("FORMAT") {
-            rest = t["FORMAT".len()..].trim_start();
+            rest = skip_ws_and_comments(&t["FORMAT".len()..]);
             if let Some(r) = rest.strip_prefix('=') {
-                rest = r.trim_start();
+                rest = skip_ws_and_comments(r);
             }
             rest = skip_token(rest);
             continue;
@@ -393,12 +456,18 @@ fn skip_quoted_or_comment(
         }
         '/' if chars.peek() == Some(&'*') => {
             chars.next();
-            let mut prev = ' ';
-            for n in chars.by_ref() {
-                if prev == '*' && n == '/' {
+            let mut depth = 1usize;
+            while depth > 0 {
+                let Some(n) = chars.next() else {
                     break;
+                };
+                if n == '/' && chars.peek() == Some(&'*') {
+                    chars.next();
+                    depth += 1;
+                } else if n == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    depth -= 1;
                 }
-                prev = n;
             }
             Some(Lexeme::Comment)
         }
@@ -634,8 +703,11 @@ pub async fn execute(pool: &DbPool, sql: &str) -> AppResult<QueryResult> {
     if let DbPool::Redis(h) = pool {
         return redis_ops::execute(h, sql).await;
     }
-    if matches!(pool, DbPool::Iotdb(_) | DbPool::Mongo(_)) {
+    if matches!(pool, DbPool::Iotdb(_)) {
         return Err(AppError::msg("use the IoTDB query command"));
+    }
+    if matches!(pool, DbPool::Mongo(_)) {
+        return crate::db::relational_only("SQL execution");
     }
     let start = Instant::now();
     if returns_rows(sql) {
@@ -683,8 +755,11 @@ pub async fn execute_readonly(pool: &DbPool, sql: &str) -> AppResult<QueryResult
     if let DbPool::Redis(h) = pool {
         return redis_ops::execute(h, sql).await;
     }
-    if matches!(pool, DbPool::Iotdb(_) | DbPool::Mongo(_)) {
+    if matches!(pool, DbPool::Iotdb(_)) {
         return Err(AppError::msg("use the IoTDB query command"));
+    }
+    if matches!(pool, DbPool::Mongo(_)) {
+        return crate::db::relational_only("SQL execution");
     }
     let start = Instant::now();
     match pool {
@@ -1327,7 +1402,7 @@ fn pg_val(r: &sqlx::postgres::PgRow, i: usize) -> Json {
             .try_get::<Option<f32>, _>(i)
             .ok()
             .flatten()
-            .map(|v| Json::from(v as f64))
+            .map(|v| json_f64(v as f64))
             .unwrap_or(Json::Null),
         "FLOAT8" | "DOUBLE PRECISION" => try_f64(r, i).unwrap_or(Json::Null),
         "TEXT" | "VARCHAR" | "BPCHAR" | "NAME" | "CHAR" | "CITEXT" => {
@@ -1357,10 +1432,10 @@ fn pg_val(r: &sqlx::postgres::PgRow, i: usize) -> Json {
         // feature); UUID and text fallbacks above never match binary numerics.
         "NUMERIC" | "DECIMAL" => try_decimal(r, i).unwrap_or(Json::Null),
         "MONEY" => r
-            .try_get::<Option<i64>, _>(i)
+            .try_get::<Option<sqlx::postgres::types::PgMoney>, _>(i)
             .ok()
             .flatten()
-            .map(|cents| Json::String(money_str(cents)))
+            .map(|money| Json::String(money_str(money.0)))
             .unwrap_or(Json::Null),
         arr if arr.ends_with("[]") => pg_array_val(r, i, arr),
         _ => try_str(r, i)
@@ -1563,7 +1638,15 @@ where
 }
 
 fn json_f64(v: f64) -> Json {
-    serde_json::Number::from_f64(v).map(Json::Number).unwrap_or(Json::Null)
+    if let Some(n) = serde_json::Number::from_f64(v) {
+        Json::Number(n)
+    } else if v.is_nan() {
+        Json::String("NaN".into())
+    } else if v.is_sign_positive() {
+        Json::String("Infinity".into())
+    } else {
+        Json::String("-Infinity".into())
+    }
 }
 
 fn try_naive_date<'r, R: Row>(r: &'r R, i: usize) -> Option<Json>
@@ -1670,7 +1753,7 @@ where
     r.try_get::<Option<f64>, _>(i)
         .ok()
         .flatten()
-        .and_then(|v| serde_json::Number::from_f64(v).map(Json::Number))
+        .map(json_f64)
 }
 
 fn try_str<'r, R: Row>(r: &'r R, i: usize) -> Option<Json>
@@ -2107,5 +2190,32 @@ mod tests {
         assert!(!has_returning(
             "INSERT INTO t VALUES ($body$RETURNING$body$)"
         ));
+    }
+
+    #[test]
+    fn nested_block_comments_and_commented_explain_options_classify_safely() {
+        assert_eq!(
+            first_keyword("/* outer /* inner */ still comment */ SELECT 1"),
+            "SELECT"
+        );
+        assert!(!is_readonly(
+            "/* outer /* inner */ still comment */ DELETE FROM t"
+        ));
+        assert!(!is_readonly("EXPLAIN /* note */ ANALYZE DELETE FROM t"));
+        assert!(!is_readonly(
+            "EXPLAIN (/* ) */ ANALYZE) DELETE FROM t"
+        ));
+        assert!(is_readonly(
+            "EXPLAIN (/* note */ ANALYZE false) DELETE FROM t"
+        ));
+        assert!(is_readonly("EXPLAIN /* note */ ANALYZE SELECT 1"));
+    }
+
+    #[test]
+    fn json_f64_preserves_non_finite_values_as_strings() {
+        assert_eq!(json_f64(f64::NAN), Json::String("NaN".into()));
+        assert_eq!(json_f64(f64::INFINITY), Json::String("Infinity".into()));
+        assert_eq!(json_f64(f64::NEG_INFINITY), Json::String("-Infinity".into()));
+        assert_eq!(json_f64(1.5), serde_json::json!(1.5));
     }
 }

@@ -77,6 +77,9 @@ pub async fn query_parameter_names(
     if driver == crate::model::DriverKind::Redis {
         return Err(AppError::msg("Redis does not support SQL parameters"));
     }
+    if !driver.is_relational() {
+        return crate::db::relational_only("SQL parameters");
+    }
     let readonly = state.store.get(&id).is_some_and(|config| config.read_only);
     let sessions = Arc::clone(&state.sessions);
     registered(&state, query_id.as_deref(), async move {
@@ -217,6 +220,9 @@ async fn execute_request(
     let driver = parameters::driver_of(&pool);
     if driver == crate::model::DriverKind::Redis {
         return Err(AppError::msg("Redis does not support SQL parameters"));
+    }
+    if !driver.is_relational() {
+        return crate::db::relational_only("SQL parameters");
     }
     parameters::validate_values(&request.parameters, driver)?;
     if let Some(sets) = &sets {

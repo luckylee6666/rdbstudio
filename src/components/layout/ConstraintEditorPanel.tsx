@@ -70,7 +70,7 @@ export function ConstraintEditorPanel(props: {
     setFkDraft(null);
   }, [mode]);
 
-  const invokeSave = async (command: string, args: Record<string, unknown>) => {
+  const invokeSave = async (command: string, args: Record<string, unknown>): Promise<boolean> => {
     setBusy(true);
     try {
       await invoke(command, args);
@@ -79,8 +79,10 @@ export function ConstraintEditorPanel(props: {
       setFkDraft(null);
       setEditingFk(null);
       props.onSaved();
+      return true;
     } catch (e) {
       toast.error(t("constraints.failed"), String(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -118,17 +120,20 @@ export function ConstraintEditorPanel(props: {
     });
   };
 
-  const saveForeignKeys = (next: ForeignKeyDraft[]) => {
-    void invokeSave("apply_foreign_key_changes", {
+  const saveForeignKeys = async (next: ForeignKeyDraft[]) => {
+    const ok = await invokeSave("apply_foreign_key_changes", {
       id: props.id,
       schema: props.schema ?? null,
       table: props.table,
-      foreign_keys: next.map((fk) => ({
+      foreignKeys: next.map((fk) => ({
         ...fk,
         on_update: fk.on_update || null,
         on_delete: fk.on_delete || null,
       })),
     });
+    if (ok) {
+      setForeignKeys(next);
+    }
   };
 
   const startIndex = (index?: IndexInfo) =>
@@ -156,8 +161,7 @@ export function ConstraintEditorPanel(props: {
     const next = foreignKeys.slice();
     if (editingFk == null) next.push(fkDraft);
     else next[editingFk] = fkDraft;
-    setForeignKeys(next);
-    saveForeignKeys(next);
+    void saveForeignKeys(next);
   };
 
   const confirmDrop = () => {
@@ -170,7 +174,7 @@ export function ConstraintEditorPanel(props: {
         change: { operation: "drop", name: pendingDrop.name },
       });
     } else {
-      saveForeignKeys(foreignKeys.filter((_, i) => i !== pendingDrop.index));
+      void saveForeignKeys(foreignKeys.filter((_, i) => i !== pendingDrop.index));
     }
     setPendingDrop(null);
   };
@@ -222,7 +226,7 @@ export function ConstraintEditorPanel(props: {
       </div>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-auto p-4">
-        {props.driver === "sqlite" && (
+        {props.driver === "sqlite" && mode === "foreign_key" && (
           <p className="rounded-lg border border-border/60 bg-surface/40 px-3 py-2 text-[11.5px] text-muted-foreground">
             {t("constraints.sqlite_rebuild")}
           </p>
@@ -426,20 +430,40 @@ function ForeignKeyForm({
   const refSchema = draft.referenced_schema ?? schema ?? undefined;
 
   useEffect(() => {
+    let cancelled = false;
     api
       .listTables(connectionId, refSchema ?? undefined)
-      .then((list) => setTables((list ?? []).filter((e) => e.kind === "table").map((e) => e.name)))
-      .catch(() => setTables([]));
+      .then((list) => {
+        if (!cancelled) {
+          setTables((list ?? []).filter((e) => e.kind === "table").map((e) => e.name));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTables([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [connectionId, refSchema]);
   useEffect(() => {
     if (!draft.referenced_table) {
       setRefColumns([]);
       return;
     }
+    let cancelled = false;
     api
       .listColumns(connectionId, draft.referenced_table, refSchema ?? undefined)
-      .then((cols) => setRefColumns((cols ?? []).map((c) => c.name)))
-      .catch(() => setRefColumns([]));
+      .then((cols) => {
+        if (!cancelled) {
+          setRefColumns((cols ?? []).map((c) => c.name));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRefColumns([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [connectionId, draft.referenced_table, refSchema]);
 
   const valid =

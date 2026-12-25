@@ -1,9 +1,17 @@
 $ErrorActionPreference = 'Stop'
+if (-not (Test-Path 'src-tauri/target/debug/deps')) {
+  Write-Output 'Rust test output directory does not exist yet; skipping Windows import diagnosis.'
+  exit 0
+}
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vs = & $vswhere -latest -products '*' -property installationPath
 $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-$testExe = Get-ChildItem 'src-tauri/target/debug/deps/rdbstudio_lib-*.exe' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (!$dumpbin -or !$testExe) { throw 'Cannot find dumpbin or the Rust test executable' }
+$testExe = Get-ChildItem 'src-tauri/target/debug/deps/rdbstudio_lib-*.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (!$testExe) {
+  Write-Output 'No Rust test executable found; skipping Windows import diagnosis.'
+  exit 0
+}
+if (!$dumpbin) { throw 'Cannot find dumpbin' }
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;

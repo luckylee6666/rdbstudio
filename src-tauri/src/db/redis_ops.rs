@@ -69,33 +69,43 @@ pub async fn scan_keys(
     let mut cursor = start_cursor;
     let mut out: Vec<TreeEntry> = Vec::new();
     loop {
-        let (next, batch): (u64, Vec<String>) = redis::cmd("SCAN")
+        // Decode raw key bytes so non-UTF-8 keys in the same Redis DB do not
+        // abort the entire SCAN page.
+        let (next, batch): (u64, Vec<Vec<u8>>) = redis::cmd("SCAN")
             .arg(cursor)
             .arg("COUNT")
             .arg(SCAN_PAGE)
             .query_async(&mut conn)
             .await?;
-        for k in batch {
-            // TYPE + PTTL per key. Small batch, but two extra round-trips per
-            // key adds up — pipeline them so we pay one network hop instead of two.
-            let (kind, pttl): (String, i64) = redis::pipe()
-                .cmd("TYPE")
-                .arg(&k)
-                .cmd("PTTL")
-                .arg(&k)
-                .query_async(&mut conn)
-                .await?;
-            // PTTL: -1 = no expiration, -2 = key gone (race with SCAN); skip -2.
-            if pttl == -2 {
-                continue;
+        if !batch.is_empty() {
+            // Pipeline TYPE + PTTL for the entire SCAN batch in one network round-trip.
+            let mut pipe = redis::pipe();
+            for raw_key in &batch {
+                pipe.cmd("TYPE").arg(raw_key).cmd("PTTL").arg(raw_key);
             }
-            out.push(TreeEntry {
-                name: k,
-                kind,
-                schema: None,
-                comment: None,
-                ttl_ms: Some(pttl),
-            });
+            let replies: Vec<RVal> = pipe.query_async(&mut conn).await?;
+            for (raw_key, pair) in batch.into_iter().zip(replies.chunks_exact(2)) {
+                let kind = match &pair[0] {
+                    RVal::SimpleString(s) => s.clone(),
+                    RVal::BulkString(b) => String::from_utf8_lossy(b).into_owned(),
+                    _ => continue,
+                };
+                let pttl = match &pair[1] {
+                    RVal::Int(n) => *n,
+                    _ => -1,
+                };
+                // PTTL: -1 = no expiration, -2 = key gone (race with SCAN); skip -2.
+                if pttl == -2 {
+                    continue;
+                }
+                out.push(TreeEntry {
+                    name: String::from_utf8_lossy(&raw_key).into_owned(),
+                    kind,
+                    schema: None,
+                    comment: None,
+                    ttl_ms: Some(pttl),
+                });
+            }
         }
         cursor = next;
         if cursor == 0 {
@@ -491,7 +501,7 @@ fn single_cell_with_limits(
 fn rval_to_json(v: &RVal) -> Json {
     match v {
         RVal::Nil => Json::Null,
-        RVal::Int(i) => json!(i),
+        RVal::Int(i) => crate::db::exec::json_i64(*i),
         RVal::Okay => json!("OK"),
         RVal::SimpleString(s) => json!(s),
         RVal::BulkString(b) => bytes_to_json(b),

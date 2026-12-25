@@ -1125,9 +1125,10 @@ pub async fn list_managed_objects_scoped(
                 let routines = sqlx::query("SELECT CAST(ROUTINE_SCHEMA AS CHAR) AS ROUTINE_SCHEMA, CAST(ROUTINE_NAME AS CHAR) AS ROUTINE_NAME, CAST(ROUTINE_TYPE AS CHAR) AS ROUTINE_TYPE, CAST(ROUTINE_DEFINITION AS CHAR) AS ROUTINE_DEFINITION FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA=COALESCE(NULLIF(?,''),DATABASE()) ORDER BY ROUTINE_NAME")
                 .bind(schema).fetch_all(p).await?;
                 for r in routines {
-                    let kind: String = r.try_get("ROUTINE_TYPE")?;
-                    let schema: String = r.try_get("ROUTINE_SCHEMA")?;
-                    let name: String = r.try_get("ROUTINE_NAME")?;
+                    use crate::db::meta::row_string;
+                    let kind = row_string(&r, "ROUTINE_TYPE").unwrap_or_else(|| "FUNCTION".into());
+                    let schema = row_string(&r, "ROUTINE_SCHEMA").unwrap_or_default();
+                    let name = row_string(&r, "ROUTINE_NAME").unwrap_or_default();
                     let verb = if kind.eq_ignore_ascii_case("PROCEDURE") {
                         "PROCEDURE"
                     } else {
@@ -1142,7 +1143,7 @@ pub async fn list_managed_objects_scoped(
                         .fetch_one(p)
                         .await
                         .ok()
-                        .and_then(|row| row.try_get_unchecked::<String, _>(2).ok());
+                        .and_then(|row| row_string(&row, 2));
                     catalog.objects.push(ManagedObject {
                         kind: kind.to_ascii_lowercase(),
                         identity: None,
@@ -1169,8 +1170,9 @@ pub async fn list_managed_objects_scoped(
                     .bind(schema).fetch_all(p).await?
             };
             for r in triggers {
-                let schema: String = r.try_get("TRIGGER_SCHEMA")?;
-                let name: String = r.try_get("TRIGGER_NAME")?;
+                use crate::db::meta::row_string;
+                let schema = row_string(&r, "TRIGGER_SCHEMA").unwrap_or_default();
+                let name = row_string(&r, "TRIGGER_NAME").unwrap_or_default();
                 let show = format!(
                     "SHOW CREATE TRIGGER {}.{}",
                     quote_ident(DriverKind::Mysql, &schema),
@@ -1180,13 +1182,13 @@ pub async fn list_managed_objects_scoped(
                     .fetch_one(p)
                     .await
                     .ok()
-                    .and_then(|row| row.try_get_unchecked::<String, _>(2).ok());
+                    .and_then(|row| row_string(&row, 2));
                 catalog.objects.push(ManagedObject {
                     kind: "trigger".into(),
                     identity: None,
                     schema: Some(schema.clone()),
                     name: name.clone(),
-                    table: r.try_get("EVENT_OBJECT_TABLE").ok(),
+                    table: row_string(&r, "EVENT_OBJECT_TABLE"),
                     definition: create,
                     drop_sql: Some(format!(
                         "DROP TRIGGER IF EXISTS {}.{}",
@@ -1200,12 +1202,18 @@ pub async fn list_managed_objects_scoped(
                 .fetch_all(p).await?;
                 let mut user_map: HashMap<(String, String), Vec<String>> = HashMap::new();
                 for r in user_grants {
-                    let grantee: String = r.try_get("GRANTEE")?;
+                    use crate::db::meta::row_string;
+                    let Some(grantee) = row_string(&r, "GRANTEE") else {
+                        continue;
+                    };
+                    let Some(privilege) = row_string(&r, "PRIVILEGE") else {
+                        continue;
+                    };
                     let (user, host) = split_mysql_grantee(&grantee);
                     user_map
                         .entry((user, host))
                         .or_default()
-                        .push(r.try_get("PRIVILEGE")?);
+                        .push(privilege);
                 }
                 for ((name, host), grants) in user_map {
                     catalog.users.push(ManagedUser {
@@ -1282,11 +1290,12 @@ pub async fn apply_user(
         if !drop && password.is_none() {
             return Err(AppError::msg("a password is required to create a user"));
         }
+        let effective_host = host.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("%");
         return mysql_literal_statement(mysql, |mode| {
             let account = format!(
                 "{}@{}",
                 mysql_literal(name, mode),
-                mysql_literal(host.unwrap_or("%"), mode)
+                mysql_literal(effective_host, mode)
             );
             if drop {
                 format!("DROP USER {account}")
@@ -1314,25 +1323,7 @@ pub async fn apply_user(
                 )
             }
         }
-        DriverKind::Mysql => {
-            let host = host.filter(|s| !s.is_empty()).unwrap_or("%");
-            if drop {
-                format!(
-                    "DROP USER '{}'@'{}'",
-                    name.replace('\'', "''"),
-                    host.replace('\'', "''")
-                )
-            } else {
-                let password = password
-                    .ok_or_else(|| AppError::msg("a password is required to create a user"))?;
-                format!(
-                    "CREATE USER '{}'@'{}' IDENTIFIED BY '{}'",
-                    name.replace('\'', "''"),
-                    host.replace('\'', "''"),
-                    password.replace('\'', "''")
-                )
-            }
-        }
+        DriverKind::Mysql => unreachable!("handled above"),
         DriverKind::Sqlite => return Err(AppError::msg("SQLite does not support database users")),
         DriverKind::Redis | DriverKind::Iotdb | DriverKind::Mongodb => return crate::db::relational_only("Manage users"),
     };
@@ -1399,6 +1390,7 @@ pub async fn apply_grants(
     }
     let action = if grant { "GRANT" } else { "REVOKE" };
     if let DbPool::Mysql(mysql) = pool {
+        let effective_host = host.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("%");
         return mysql_literal_statement(mysql, |mode| {
             let target = match object {
                 Some(object) => qualified(DriverKind::Mysql, Some(database), object),
@@ -1409,7 +1401,7 @@ pub async fn apply_grants(
                 normalized.join(", "),
                 if grant { "TO" } else { "FROM" },
                 mysql_literal(grantee, mode),
-                mysql_literal(host.unwrap_or("%"), mode)
+                mysql_literal(effective_host, mode)
             )
         })
         .await;
@@ -1433,24 +1425,7 @@ pub async fn apply_grants(
                 quote_ident(DriverKind::Postgres, grantee)
             )
         }
-        DriverKind::Mysql => {
-            let target = match object {
-                Some(obj) => format!(
-                    "{}.{}",
-                    quote_ident(DriverKind::Mysql, database),
-                    quote_ident(DriverKind::Mysql, obj)
-                ),
-                None => format!("{}.*", quote_ident(DriverKind::Mysql, database)),
-            };
-            let host = host.filter(|s| !s.is_empty()).unwrap_or("%");
-            format!(
-                "{action} {} ON {target} {} '{}'@'{}'",
-                normalized.join(", "),
-                if grant { "TO" } else { "FROM" },
-                grantee.replace('\'', "''"),
-                host.replace('\'', "''")
-            )
-        }
+        DriverKind::Mysql => unreachable!("handled above"),
         DriverKind::Sqlite => {
             return Err(AppError::msg("SQLite does not support database privileges"))
         }
@@ -1527,19 +1502,28 @@ pub async fn apply_scoped_grants(
         Some("schema") if pool.driver() == DriverKind::Postgres => {
             clean_ident(grantee, "grantee")?;
             clean_ident(database, "schema")?;
-            if privileges.is_empty()
-                || privileges
-                    .iter()
-                    .any(|p| !["USAGE", "CREATE", "ALL PRIVILEGES"].contains(&p.as_str()))
-            {
+            if privileges.is_empty() {
                 return Err(AppError::msg(
                     "schema privileges must be USAGE, CREATE, or ALL PRIVILEGES",
                 ));
             }
+            let mut normalized = Vec::new();
+            for privilege in privileges {
+                let p = privilege.trim().to_ascii_uppercase().replace('_', " ");
+                let p = p.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !["USAGE", "CREATE", "ALL PRIVILEGES"].contains(&p.as_str()) {
+                    return Err(AppError::msg(
+                        "schema privileges must be USAGE, CREATE, or ALL PRIVILEGES",
+                    ));
+                }
+                if !normalized.contains(&p) {
+                    normalized.push(p);
+                }
+            }
             let sql = format!(
                 "{} {} ON SCHEMA {} {} {}",
                 if grant { "GRANT" } else { "REVOKE" },
-                privileges.join(", "),
+                normalized.join(", "),
                 quote_ident(DriverKind::Postgres, database),
                 if grant { "TO" } else { "FROM" },
                 quote_ident(DriverKind::Postgres, grantee)

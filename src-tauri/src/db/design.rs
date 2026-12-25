@@ -110,7 +110,8 @@ pub async fn ddl(
             };
             let stmt = format!("SHOW CREATE TABLE {}", qualified);
             let row = sqlx::query(&stmt).fetch_one(p).await?;
-            let ddl: String = row.try_get::<String, _>(1)?;
+            let ddl = crate::db::meta::row_string(&row, 1)
+                .ok_or_else(|| AppError::msg("could not read SHOW CREATE TABLE output"))?;
             Ok(format!("{};", ddl))
         }
         DbPool::Postgres(p) => synth_pg_ddl(p, schema, table).await,
@@ -155,11 +156,19 @@ async fn describe_sqlite(
             }
         })
         .collect();
-    let pk: Vec<String> = columns
+    let mut pk_ordered: Vec<(i64, String)> = info
         .iter()
-        .filter(|c| c.is_primary_key)
-        .map(|c| c.name.clone())
+        .filter_map(|r| {
+            let pk: i64 = r.try_get("pk").unwrap_or(0);
+            if pk > 0 {
+                Some((pk, r.try_get::<String, _>("name").unwrap_or_default()))
+            } else {
+                None
+            }
+        })
         .collect();
+    pk_ordered.sort_by_key(|(ord, _)| *ord);
+    let pk: Vec<String> = pk_ordered.into_iter().map(|(_, name)| name).collect();
 
     // foreign keys
     let fk_rows = sqlx::query(&format!("PRAGMA foreign_key_list({})", quoted))
@@ -330,11 +339,27 @@ async fn describe_postgres(
         })
         .collect();
 
-    let pk: Vec<String> = columns
-        .iter()
-        .filter(|c| c.is_primary_key)
-        .map(|c| c.name.clone())
-        .collect();
+    let pk_row: Option<Vec<String>> = sqlx::query_scalar(
+        "SELECT array_agg(a.attname::text ORDER BY k.ordinality) \
+         FROM pg_constraint con \
+         JOIN pg_class c ON c.oid = con.conrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ordinality) ON true \
+         JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum \
+         WHERE n.nspname = $1 AND c.relname = $2 AND con.contype = 'p' \
+         GROUP BY con.oid",
+    )
+    .bind(&schema)
+    .bind(table)
+    .fetch_optional(p)
+    .await?;
+    let pk: Vec<String> = pk_row.filter(|cols| !cols.is_empty()).unwrap_or_else(|| {
+        columns
+            .iter()
+            .filter(|c| c.is_primary_key)
+            .map(|c| c.name.clone())
+            .collect()
+    });
 
     // Foreign keys
     let fk_rows = sqlx::query(
@@ -480,7 +505,11 @@ async fn synth_pg_ddl(
     table: &str,
 ) -> AppResult<String> {
     let schema_name = schema.filter(|s| !s.is_empty()).unwrap_or("public");
-    let regclass = format!("{}.{}", schema_name, table);
+    let regclass = format!(
+        "{}.{}",
+        quote_ident(DriverKind::Postgres, schema_name),
+        quote_ident(DriverKind::Postgres, table)
+    );
     let relkind: Option<String> = sqlx::query_scalar(
         "SELECT c.relkind::text FROM pg_class c \
          JOIN pg_namespace n ON n.oid = c.relnamespace \
@@ -769,12 +798,6 @@ async fn describe_mysql_in(
         })
         .collect();
 
-    let pk: Vec<String> = columns
-        .iter()
-        .filter(|c| c.is_primary_key)
-        .map(|c| c.name.clone())
-        .collect();
-
     // Indexes via SHOW INDEX FROM (reliable under ACL)
     let show_idx = match schema {
         Some(s) => format!(
@@ -785,27 +808,67 @@ async fn describe_mysql_in(
         None => format!("SHOW INDEX FROM `{}`", table.replace('`', "``")),
     };
     let idx_rows = sqlx::query(&show_idx).fetch_all(p).await?;
-    let mut idx_map: Vec<IndexInfo> = Vec::new();
+    let mut idx_entries: Vec<(IndexInfo, Vec<(u32, String)>)> = Vec::new();
     for r in &idx_rows {
-        // SHOW INDEX columns: Table, Non_unique, Key_name, Seq_in_index, Column_name,
-        //                    Collation, Cardinality, Sub_part, Packed, Null,
-        //                    Index_type, Comment, Index_comment, Visible, Expression
-        let name: String = r.try_get::<String, _>("Key_name").unwrap_or_default();
+        // SHOW INDEX columns: 0=Table, 1=Non_unique, 2=Key_name, 3=Seq_in_index, 4=Column_name,
+        //                    ..., 10=Index_type, ..., 14=Expression
+        use crate::db::meta::mysql_show_str;
+        let name = mysql_show_str(r, "Key_name", 2).unwrap_or_default();
+        if name.is_empty() {
+            continue;
+        }
         let non_unique: i64 = r.try_get::<i64, _>("Non_unique").unwrap_or(1);
-        let method: String = r.try_get::<String, _>("Index_type").unwrap_or_default();
-        let col: String = r.try_get::<String, _>("Column_name").unwrap_or_default();
-        if let Some(ix) = idx_map.iter_mut().find(|i| i.name == name) {
-            ix.columns.push(col);
+        let seq: u32 = r
+            .try_get::<u32, _>("Seq_in_index")
+            .or_else(|_| r.try_get::<i64, _>("Seq_in_index").map(|v| v as u32))
+            .unwrap_or(0);
+        let method = mysql_show_str(r, "Index_type", 10).filter(|s| !s.is_empty());
+        // MySQL 8 functional indexes return NULL for Column_name and populate Expression.
+        let col = mysql_show_str(r, "Column_name", 4)
+            .filter(|s| !s.is_empty())
+            .or_else(|| mysql_show_str(r, "Expression", 14).filter(|s| !s.is_empty()));
+        if let Some((_, cols)) = idx_entries.iter_mut().find(|(i, _)| i.name == name) {
+            if let Some(col) = col {
+                cols.push((seq, col));
+            }
         } else {
-            idx_map.push(IndexInfo {
-                name: name.clone(),
-                columns: vec![col],
-                is_unique: non_unique == 0,
-                is_primary: name == "PRIMARY",
-                method: Some(method),
-            });
+            let mut cols = Vec::new();
+            if let Some(col) = col {
+                cols.push((seq, col));
+            }
+            idx_entries.push((
+                IndexInfo {
+                    name: name.clone(),
+                    columns: Vec::new(),
+                    is_unique: non_unique == 0,
+                    is_primary: name == "PRIMARY",
+                    method,
+                },
+                cols,
+            ));
         }
     }
+    let idx_map: Vec<IndexInfo> = idx_entries
+        .into_iter()
+        .map(|(mut info, mut cols)| {
+            cols.sort_by_key(|(seq, _)| *seq);
+            info.columns = cols.into_iter().map(|(_, c)| c).collect();
+            info
+        })
+        .collect();
+
+    // Preserve composite primary key order from SHOW INDEX (Seq_in_index).
+    let pk: Vec<String> = idx_map
+        .iter()
+        .find(|i| i.is_primary && !i.columns.is_empty())
+        .map(|i| i.columns.clone())
+        .unwrap_or_else(|| {
+            columns
+                .iter()
+                .filter(|c| c.is_primary_key)
+                .map(|c| c.name.clone())
+                .collect()
+        });
 
     // Foreign keys via information_schema (best-effort; may be empty under strict ACLs)
     let schema_filter = match schema {
@@ -833,34 +896,23 @@ async fn describe_mysql_in(
     let fk_rows = fk_q.fetch_all(p).await.unwrap_or_default();
     let mut fks: Vec<ForeignKey> = Vec::new();
     for r in &fk_rows {
-        let cname: String = r
-            .try_get("constraint_name")
-            .or_else(|_| r.try_get("CONSTRAINT_NAME"))
+        use crate::db::meta::row_string;
+        let cname = row_string(r, "constraint_name")
+            .or_else(|| row_string(r, "CONSTRAINT_NAME"))
             .unwrap_or_default();
-        let col: String = r
-            .try_get("column_name")
-            .or_else(|_| r.try_get("COLUMN_NAME"))
+        let col = row_string(r, "column_name")
+            .or_else(|| row_string(r, "COLUMN_NAME"))
             .unwrap_or_default();
-        let ref_s: Option<String> = r
-            .try_get("referenced_table_schema")
-            .or_else(|_| r.try_get("REFERENCED_TABLE_SCHEMA"))
-            .ok();
-        let ref_t: String = r
-            .try_get("referenced_table_name")
-            .or_else(|_| r.try_get("REFERENCED_TABLE_NAME"))
+        let ref_s = row_string(r, "referenced_table_schema")
+            .or_else(|| row_string(r, "REFERENCED_TABLE_SCHEMA"));
+        let ref_t = row_string(r, "referenced_table_name")
+            .or_else(|| row_string(r, "REFERENCED_TABLE_NAME"))
             .unwrap_or_default();
-        let ref_c: String = r
-            .try_get("referenced_column_name")
-            .or_else(|_| r.try_get("REFERENCED_COLUMN_NAME"))
+        let ref_c = row_string(r, "referenced_column_name")
+            .or_else(|| row_string(r, "REFERENCED_COLUMN_NAME"))
             .unwrap_or_default();
-        let upd: Option<String> = r
-            .try_get("update_rule")
-            .or_else(|_| r.try_get("UPDATE_RULE"))
-            .ok();
-        let del: Option<String> = r
-            .try_get("delete_rule")
-            .or_else(|_| r.try_get("DELETE_RULE"))
-            .ok();
+        let upd = row_string(r, "update_rule").or_else(|| row_string(r, "UPDATE_RULE"));
+        let del = row_string(r, "delete_rule").or_else(|| row_string(r, "DELETE_RULE"));
         if let Some(existing) = fks.iter_mut().find(|f| f.name == cname) {
             existing.columns.push(col);
             existing.referenced_columns.push(ref_c);
@@ -903,10 +955,8 @@ async fn describe_mysql_in(
                 .ok()
                 .flatten(),
             r.try_get::<Option<i64>, _>("total_size").ok().flatten(),
-            r.try_get::<Option<String>, _>("table_comment")
-                .or_else(|_| r.try_get::<Option<String>, _>("TABLE_COMMENT"))
-                .ok()
-                .flatten()
+            crate::db::meta::row_string(&r, "table_comment")
+                .or_else(|| crate::db::meta::row_string(&r, "TABLE_COMMENT"))
                 .filter(|s| !s.is_empty()),
         ),
         None => (None, None, None),
@@ -1078,7 +1128,7 @@ pub async fn get_view_definition(
         DbPool::Mysql(p) => {
             let def: Option<String> = match schema.filter(|s| !s.is_empty()) {
                 Some(s) => {
-                    sqlx::query_scalar(
+                    sqlx::query(
                         "SELECT VIEW_DEFINITION FROM information_schema.VIEWS \
                          WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
                     )
@@ -1086,15 +1136,17 @@ pub async fn get_view_definition(
                     .bind(view)
                     .fetch_optional(p)
                     .await?
+                    .and_then(|r| crate::db::meta::row_string(&r, 0))
                 }
                 None => {
-                    sqlx::query_scalar(
+                    sqlx::query(
                         "SELECT VIEW_DEFINITION FROM information_schema.VIEWS \
                          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
                     )
                     .bind(view)
                     .fetch_optional(p)
                     .await?
+                    .and_then(|r| crate::db::meta::row_string(&r, 0))
                 }
             };
             if let Some(d) = def.filter(|s| !s.trim().is_empty()) {
@@ -1268,5 +1320,24 @@ mod view_tests {
             "SELECT 1; SELECT 2"
         )
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn sqlite_describe_preserves_composite_primary_key_order() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE pair_keys (first_col INT, second_col INT, third_col INT, PRIMARY KEY (third_col, first_col))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let desc = describe(&DbPool::Sqlite(pool), None, "pair_keys")
+            .await
+            .unwrap();
+        assert_eq!(desc.primary_key, vec!["third_col", "first_col"]);
     }
 }

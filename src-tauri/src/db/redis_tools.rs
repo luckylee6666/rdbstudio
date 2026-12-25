@@ -371,9 +371,9 @@ pub async fn xrange(
     let byte_truncated =
         entries.len() < expected_items || entries.iter().any(|entry| entry.truncated);
     Ok(ScanPage {
+        done: !has_more && entries.len() == expected_items,
         items: entries,
         cursor,
-        done: !has_more,
         truncated: byte_truncated,
     })
 }

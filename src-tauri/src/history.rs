@@ -42,15 +42,16 @@ impl HistoryStore {
     }
 
     pub fn push(&self, entry: HistoryEntry) -> AppResult<()> {
-        {
-            let mut g = self.inner.write();
-            g.entries.push(entry);
-            let len = g.entries.len();
-            if len > MAX_ENTRIES {
-                g.entries.drain(0..len - MAX_ENTRIES);
-            }
+        let mut g = self.inner.write();
+        let mut next = g.entries.clone();
+        next.push(entry);
+        let len = next.len();
+        if len > MAX_ENTRIES {
+            next.drain(0..len - MAX_ENTRIES);
         }
-        self.flush()
+        crate::store::atomic_write_json(&self.path, &File { entries: next.clone() })?;
+        g.entries = next;
+        Ok(())
     }
 
     pub fn list(&self, limit: usize) -> Vec<HistoryEntry> {
@@ -61,15 +62,9 @@ impl HistoryStore {
     }
 
     pub fn clear(&self) -> AppResult<()> {
-        self.inner.write().entries.clear();
-        self.flush()
-    }
-
-    fn flush(&self) -> AppResult<()> {
-        let g = self.inner.read();
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&*g)?)?;
-        std::fs::rename(&tmp, &self.path)?;
+        let mut g = self.inner.write();
+        crate::store::atomic_write_json(&self.path, &File { entries: Vec::new() })?;
+        g.entries.clear();
         Ok(())
     }
 }

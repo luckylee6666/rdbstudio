@@ -90,6 +90,11 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
 
       - name: Install JS deps
+        env:
+          # pnpm v10 hardlinks into the extensionless content-addressable store
+          # on Windows, which breaks TypeScript 5.9 realpath resolution (TS6231)
+          # for implicit @types/node entry points. Copying avoids hardlink paths.
+          npm_config_package_import_method: ${{ runner.os == 'Windows' && 'copy' || 'auto' }}
         run: pnpm install --frozen-lockfile
 
       - name: Type-check

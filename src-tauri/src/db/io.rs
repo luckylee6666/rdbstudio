@@ -76,6 +76,16 @@ pub struct ExportReport {
     pub elapsed_ms: u64,
 }
 
+fn ascii_csv_delimiter(delimiter: char) -> AppResult<u8> {
+    if delimiter.is_ascii() && !matches!(delimiter, '\r' | '\n' | '"') {
+        Ok(delimiter as u8)
+    } else {
+        Err(AppError::msg(
+            "CSV delimiter must be a single ASCII character (not quote or newline)",
+        ))
+    }
+}
+
 pub async fn export_table(
     pool: &DbPool,
     schema: Option<&str>,
@@ -83,6 +93,10 @@ pub async fn export_table(
     opts: &ExportOptions,
 ) -> AppResult<ExportReport> {
     let start = std::time::Instant::now();
+
+    if matches!(opts.format, ExportFormat::Csv) {
+        let _ = ascii_csv_delimiter(opts.delimiter)?;
+    }
 
     if matches!(opts.format, ExportFormat::Sql) && !opts.include_ddl && !opts.include_data {
         return Err(AppError::msg(
@@ -346,13 +360,22 @@ fn write_rows(
                 .map(|c| quote_ident(driver, &c.name))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let binary_cols: Vec<bool> = r
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(idx, c)| {
+                    col_masks.get(idx).copied().flatten().is_none()
+                        && is_binary_column_type(&c.data_type)
+                })
+                .collect();
             for row in &r.rows {
                 let vals = row
                     .iter()
                     .enumerate()
                     .map(|(idx, v)| {
                         let cell = masked_cell(idx, v);
-                        sql_literal(&cell, driver)
+                        sql_literal_typed(&cell, driver, binary_cols.get(idx).copied().unwrap_or(false))
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -471,7 +494,43 @@ fn csv_escape(s: &str, delim: char, quote_all: bool) -> String {
     }
 }
 
+fn is_binary_column_type(data_type: &str) -> bool {
+    let ty = data_type.trim().to_ascii_lowercase();
+    ty == "bytea" || ty.contains("blob") || ty.contains("binary")
+}
+
+fn hex_upper(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+#[cfg(test)]
 fn sql_literal(v: &serde_json::Value, driver: DriverKind) -> String {
+    sql_literal_typed(v, driver, false)
+}
+
+fn sql_literal_typed(v: &serde_json::Value, driver: DriverKind, is_binary: bool) -> String {
+    if is_binary {
+        if let serde_json::Value::String(b64) = v {
+            use base64::Engine as _;
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                return match driver {
+                    DriverKind::Postgres => {
+                        format!("decode('{}', 'base64')", b64.replace('\'', "''"))
+                    }
+                    DriverKind::Sqlite | DriverKind::Mysql => {
+                        format!("X'{}'", hex_upper(&bytes))
+                    }
+                    _ => format!("X'{}'", hex_upper(&bytes)),
+                };
+            }
+        }
+    }
     match v {
         serde_json::Value::Null => "NULL".into(),
         serde_json::Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
@@ -543,8 +602,9 @@ pub async fn import_csv(
         _ => quote_ident(driver, &opts.table),
     };
 
+    let delimiter = ascii_csv_delimiter(opts.delimiter)?;
     let mut rdr = csv::ReaderBuilder::new()
-        .delimiter(opts.delimiter as u8)
+        .delimiter(delimiter)
         .has_headers(opts.has_header)
         .flexible(true)
         .from_path(Path::new(&opts.path))?;
@@ -968,8 +1028,9 @@ pub fn preview_csv(
     limit: usize,
 ) -> AppResult<CsvPreview> {
     let limit = limit.min(MAX_CSV_PREVIEW_ROWS);
+    let delimiter = ascii_csv_delimiter(delimiter)?;
     let mut rdr = csv::ReaderBuilder::new()
-        .delimiter(delimiter as u8)
+        .delimiter(delimiter)
         .has_headers(has_header)
         .flexible(true)
         .from_path(Path::new(path))?;
@@ -1119,5 +1180,31 @@ mod tests {
         let h2 = apply_mask(&serde_json::Value::String("user_42".into()), MaskKind::Hash);
         assert_eq!(h1, h2);
         assert!(h1.as_str().unwrap().starts_with("mask_"));
+    }
+
+    #[test]
+    fn sql_literal_typed_emits_dialect_binary_literals() {
+        let b64 = serde_json::Value::String("AP8=".into()); // [0x00, 0xFF]
+        assert_eq!(sql_literal_typed(&b64, DriverKind::Sqlite, true), "X'00FF'");
+        assert_eq!(sql_literal_typed(&b64, DriverKind::Mysql, true), "X'00FF'");
+        assert_eq!(
+            sql_literal_typed(&b64, DriverKind::Postgres, true),
+            "decode('AP8=', 'base64')"
+        );
+        // Masked or non-binary text stays a plain SQL string literal.
+        assert_eq!(sql_literal_typed(&b64, DriverKind::Sqlite, false), "'AP8='");
+        assert_eq!(
+            sql_literal_typed(&serde_json::Value::String("[REDACTED]".into()), DriverKind::Sqlite, true),
+            "'[REDACTED]'"
+        );
+    }
+
+    #[test]
+    fn ascii_csv_delimiter_rejects_non_ascii_and_quotes() {
+        assert_eq!(ascii_csv_delimiter(',').unwrap(), b',');
+        assert_eq!(ascii_csv_delimiter('\t').unwrap(), b'\t');
+        assert!(ascii_csv_delimiter('，').is_err());
+        assert!(ascii_csv_delimiter('"').is_err());
+        assert!(ascii_csv_delimiter('\n').is_err());
     }
 }
